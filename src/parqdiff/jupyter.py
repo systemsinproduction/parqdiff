@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import html
+from pathlib import Path
 import shlex
+import sys
 from typing import Any
 
 from .cli import build_policy_from_args, create_compare_argparser
 from .engine import compare
+from .io_sandbox import is_dataframe_like
+from .policy import ParqDiffConfigError
 
 
 def _render_notebook_card(report: dict[str, Any]) -> str:
@@ -56,6 +60,8 @@ def _render_notebook_card(report: dict[str, Any]) -> str:
                 else "—"
             )
             nd = col.get("null_delta_pp")
+            if nd is not None and abs(nd) < 0.005:
+                nd = 0.0
             nd_s = f"{'+' if (nd or 0) > 0 else ''}{nd:.2f} pp" if nd is not None else "—"
             trs.append(
                 f"<tr><td style='padding:4px 8px;border-top:1px solid #e6e4d9;'><code>{cname}</code></td>"
@@ -95,15 +101,37 @@ def _render_notebook_card(report: dict[str, Any]) -> str:
     )
 
 
+def _resolve_magic_arg(raw_arg: str, user_ns: dict[str, Any]) -> Any:
+    """Resolve a Jupyter `%parqdiff` positional arg to a DataFrame variable in user_ns or file path."""
+    try:
+        path_exists = Path(raw_arg).expanduser().exists()
+    except OSError:
+        path_exists = False
+    if not path_exists and raw_arg in user_ns:
+        obj = user_ns[raw_arg]
+        if is_dataframe_like(obj):
+            return obj
+    return raw_arg
+
+
 def load_ipython_extension(ipython: Any) -> None:
     """Register `%parqdiff` line magic in IPython / Jupyter without requiring IPython at install time."""
 
-    def _parqdiff_magic(line: str) -> dict[str, Any]:
-        tokens = shlex.split(line)
-        parser = create_compare_argparser(prog="%parqdiff")
-        ns = parser.parse_args(tokens)
-        pol = build_policy_from_args(ns)
-        rep = compare(ns.baseline, ns.candidate, policy=pol)
+    def _parqdiff_magic(line: str) -> dict[str, Any] | None:
+        try:
+            tokens = shlex.split(line)
+            parser = create_compare_argparser(prog="%parqdiff")
+            ns = parser.parse_args(tokens)
+            pol = build_policy_from_args(ns)
+            user_ns = getattr(ipython, "user_ns", None) or {}
+            base_arg = _resolve_magic_arg(ns.baseline, user_ns)
+            cand_arg = _resolve_magic_arg(ns.candidate, user_ns)
+            rep = compare(base_arg, cand_arg, policy=pol)
+        except SystemExit:
+            return None
+        except ParqDiffConfigError as exc:
+            sys.stderr.write(f"%parqdiff error: {exc}\n")
+            return None
         try:
             from IPython.display import HTML, display  # type: ignore[import-not-found]
 

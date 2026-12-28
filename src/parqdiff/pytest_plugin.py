@@ -16,20 +16,25 @@ class ParqDiffHelper:
 
     @staticmethod
     def compare(
-        baseline: str | Path,
-        candidate: str | Path,
+        baseline: str | Path | Any,
+        candidate: str | Path | Any,
         policy: PolicyConfig | None = None,
     ) -> dict[str, Any]:
         return compare(baseline, candidate, policy=policy)
 
     @staticmethod
-    def profile(dataset: str | Path, *, redact_samples: bool = False) -> dict[str, Any]:
-        return profile_dataset(dataset, redact_samples=redact_samples)
+    def profile(
+        dataset: str | Path | Any,
+        *,
+        redact_samples: bool = False,
+        fast: bool = False,
+    ) -> dict[str, Any]:
+        return profile_dataset(dataset, redact_samples=redact_samples, fast=fast)
 
     @staticmethod
     def assert_no_drift(
-        baseline: str | Path,
-        candidate: str | Path,
+        baseline: str | Path | Any,
+        candidate: str | Path | Any,
         **kwargs: Any,
     ) -> dict[str, Any]:
         return assert_no_drift(baseline, candidate, **kwargs)

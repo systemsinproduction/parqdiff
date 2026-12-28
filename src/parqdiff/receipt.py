@@ -181,6 +181,11 @@ def verify_receipt_dict(
             pol_kwargs["keys"] = tuple(pol_kwargs["keys"])
         else:
             return False, "'policy.keys' must be a list"
+        if "columns" in pol_kwargs:
+            if isinstance(pol_kwargs["columns"], list):
+                pol_kwargs["columns"] = tuple(pol_kwargs["columns"])
+            else:
+                return False, "'policy.columns' must be a list"
         if isinstance(pol_kwargs.get("ignore_columns"), list):
             pol_kwargs["ignore_columns"] = tuple(pol_kwargs["ignore_columns"])
         else:

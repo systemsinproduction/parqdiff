@@ -16,8 +16,16 @@ inputs:
     description: 'Comma-separated primary key column(s), e.g. user_id,event_date'
     required: false
     default: ''
+  columns:
+    description: 'Optional comma-separated column subset to compare'
+    required: false
+    default: ''
   ignore-columns:
     description: 'Comma-separated column(s) to ignore, e.g. updated_at,run_id'
+    required: false
+    default: ''
+  hive-partitioning:
+    description: 'Hive partition parsing mode: auto, true, or false'
     required: false
     default: ''
   config:
@@ -40,8 +48,24 @@ inputs:
     description: 'Maximum allowed null-rate increase on any column (percentage points)'
     required: false
     default: ''
+  max-zero-delta-pct:
+    description: 'Maximum allowed zero-rate increase on numeric columns (percentage points)'
+    required: false
+    default: ''
   max-mismatched-pct:
     description: 'Maximum allowed percentage of matched rows with value drift'
+    required: false
+    default: ''
+  max-key-churn-pct:
+    description: 'Maximum allowed added+removed keys as percent of baseline keys'
+    required: false
+    default: ''
+  memory-limit:
+    description: 'Optional DuckDB out-of-core memory cap (e.g. 4GB)'
+    required: false
+    default: ''
+  threads:
+    description: 'Optional DuckDB thread count (1..256)'
     required: false
     default: ''
   fail-on-drift:
@@ -99,7 +123,6 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
       run: |
-        python -m pip install --upgrade pip
         python -m pip install "$ACTION_PATH"
 
     - name: Run parqdiff semantic regression gate
@@ -109,13 +132,19 @@ runs:
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_CANDIDATE: ${{ inputs.candidate }}
         INPUT_KEYS: ${{ inputs.keys }}
+        INPUT_COLUMNS: ${{ inputs.columns }}
         INPUT_IGNORE: ${{ inputs.ignore-columns }}
+        INPUT_HIVE: ${{ inputs.hive-partitioning }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_ATOL: ${{ inputs.atol }}
         INPUT_RTOL: ${{ inputs.rtol }}
         INPUT_MAX_ROW_DELTA: ${{ inputs.max-row-delta-pct }}
         INPUT_MAX_NULL_DELTA: ${{ inputs.max-null-delta-pct }}
+        INPUT_MAX_ZERO_DELTA: ${{ inputs.max-zero-delta-pct }}
         INPUT_MAX_MISMATCHED: ${{ inputs.max-mismatched-pct }}
+        INPUT_MAX_KEY_CHURN: ${{ inputs.max-key-churn-pct }}
+        INPUT_MEMORY_LIMIT: ${{ inputs.memory-limit }}
+        INPUT_THREADS: ${{ inputs.threads }}
         INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
         INPUT_REDACT: ${{ inputs.redact-samples }}
         INPUT_HTML_OUT: ${{ inputs.html-out }}
@@ -167,8 +196,12 @@ runs:
                 cmd += ["--config", os.environ["INPUT_CONFIG"]]
             if os.environ.get("INPUT_KEYS"):
                 cmd += ["--key", os.environ["INPUT_KEYS"]]
+            if os.environ.get("INPUT_COLUMNS"):
+                cmd += ["--columns", os.environ["INPUT_COLUMNS"]]
             if os.environ.get("INPUT_IGNORE"):
                 cmd += ["--ignore-column", os.environ["INPUT_IGNORE"]]
+            if os.environ.get("INPUT_HIVE"):
+                cmd += ["--hive-partitioning", os.environ["INPUT_HIVE"]]
             if os.environ.get("INPUT_ATOL"):
                 cmd += ["--atol", os.environ["INPUT_ATOL"]]
             if os.environ.get("INPUT_RTOL"):
@@ -177,8 +210,16 @@ runs:
                 cmd += ["--max-row-delta-pct", os.environ["INPUT_MAX_ROW_DELTA"]]
             if os.environ.get("INPUT_MAX_NULL_DELTA"):
                 cmd += ["--max-null-delta-pct", os.environ["INPUT_MAX_NULL_DELTA"]]
+            if os.environ.get("INPUT_MAX_ZERO_DELTA"):
+                cmd += ["--max-zero-delta-pct", os.environ["INPUT_MAX_ZERO_DELTA"]]
             if os.environ.get("INPUT_MAX_MISMATCHED"):
                 cmd += ["--max-mismatched-pct", os.environ["INPUT_MAX_MISMATCHED"]]
+            if os.environ.get("INPUT_MAX_KEY_CHURN"):
+                cmd += ["--max-key-churn-pct", os.environ["INPUT_MAX_KEY_CHURN"]]
+            if os.environ.get("INPUT_MEMORY_LIMIT"):
+                cmd += ["--memory-limit", os.environ["INPUT_MEMORY_LIMIT"]]
+            if os.environ.get("INPUT_THREADS"):
+                cmd += ["--threads", os.environ["INPUT_THREADS"]]
             if os.environ.get("INPUT_FAIL_ON_DRIFT", "true").strip().lower() == "true":
                 cmd.append("--fail-on-drift")
             if os.environ.get("INPUT_REDACT", "false").strip().lower() == "true":

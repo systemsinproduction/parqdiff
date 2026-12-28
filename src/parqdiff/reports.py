@@ -199,8 +199,9 @@ def render_terminal(report: dict[str, Any]) -> str:
     interesting = [
         col
         for col in report["columns"]
-        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED")
+        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED", "SKIPPED")
         or abs(col.get("null_delta_pp") or 0.0) >= 0.5
+        or int(col.get("nan_inf_delta") or 0) > 0
     ]
     if interesting:
         lines.append("")
@@ -225,7 +226,14 @@ def render_terminal(report: dict[str, Any]) -> str:
             if col.get("unit_flip"):
                 notes.append(_clean_text(col["unit_flip"]["hint"]))
             elif col.get("max_abs_delta") is not None and (col.get("mismatched_rows") or 0) > 0:
-                notes.append(f"max |Δ|={_fmt_num(col['max_abs_delta'])}")
+                bp = col.get("baseline_profile") or {}
+                lbl = "max L∞" if bp.get("family") == "vector" else "max |Δ|"
+                notes.append(f"{lbl}={_fmt_num(col['max_abs_delta'])}")
+            if int(col.get("nan_inf_delta") or 0) > 0:
+                notes.append(f"+{col['nan_inf_delta']:,} NaN/Inf")
+            zd = _clamp_zero(col.get("zero_delta_pp"))
+            if zd is not None and abs(zd) >= 5.0:
+                notes.append(f"zeros {'+' if zd > 0 else ''}{zd:.1f} pp")
             lines.append(
                 f"  {cname:<24} {st:<13} {t_disp:<22} {mm_disp:<16} {nd_disp:<12} {'; '.join(notes)}"
             )
@@ -286,8 +294,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     changed_cols = [
         col
         for col in report["columns"]
-        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED")
+        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED", "SKIPPED")
         or abs(col.get("null_delta_pp") or 0.0) >= 0.5
+        or int(col.get("nan_inf_delta") or 0) > 0
     ]
     if changed_cols:
         out.append("### Changed & Drifted Columns")
@@ -308,7 +317,14 @@ def render_markdown(report: dict[str, Any]) -> str:
             if col.get("unit_flip"):
                 detail_parts.append(_md_cell(col["unit_flip"]["hint"]))
             if col.get("max_abs_delta") is not None and (col.get("mismatched_rows") or 0) > 0:
-                detail_parts.append(f"max &#124;Δ&#124; = `{_fmt_num(col['max_abs_delta'])}`")
+                bp = col.get("baseline_profile") or {}
+                lbl = "max L∞" if bp.get("family") == "vector" else "max &#124;Δ&#124;"
+                detail_parts.append(f"{lbl} = `{_fmt_num(col['max_abs_delta'])}`")
+            if int(col.get("nan_inf_delta") or 0) > 0:
+                detail_parts.append(f"+{col['nan_inf_delta']:,} NaN/Inf")
+            zd = _clamp_zero(col.get("zero_delta_pp"))
+            if zd is not None and abs(zd) >= 5.0:
+                detail_parts.append(f"zeros {'+' if zd > 0 else ''}{zd:.1f} pp")
             out.append(
                 f"| {_md_code(col['name'])} | {_md_code(col['status'])} | {t_str} | {mm} | {nd_s} | {'; '.join(detail_parts) or '—'} |"
             )
@@ -323,11 +339,27 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def render_profile_textconv(profile: dict[str, Any]) -> str:
     """Render a deterministic, escape-sanitized plain-text summary for `git diff *.parquet`."""
+    if profile.get("format") == "git-lfs":
+        lfs = (profile.get("footer") or {}).get("git_lfs") or {}
+        return (
+            f"parqdiff-textconv v1 | format=git-lfs\n"
+            f"file={_clean_text(profile['display_name'])} | "
+            f"oid={_clean_text(lfs.get('oid', 'unknown'))} | "
+            f"size={profile['total_bytes']:,} bytes\n"
+            f"(Git LFS pointer — run `git lfs pull` to inspect Parquet contents)\n"
+        )
+
     lines: list[str] = [
         f"parqdiff-textconv v1 | format={_clean_text(profile['format'])}",
         f"rows={profile['row_count']:,} | columns={profile['column_count']}",
     ]
-    geo = (profile.get("footer") or {}).get("geoparquet")
+    footer = profile.get("footer") or {}
+    if footer.get("fast_footer_only"):
+        lines.append(
+            f"mode=fast-footer-only | row_groups={footer.get('row_groups', '?')} | "
+            f"compression={_clean_text(footer.get('compressions', 'unknown'))}"
+        )
+    geo = footer.get("geoparquet")
     if geo:
         lines.append(
             f"geoparquet: primary={_clean_text(geo.get('primary_column'))} "
@@ -343,6 +375,9 @@ def render_profile_textconv(profile: dict[str, Any]) -> str:
     for idx, col in enumerate(profile["columns"], start=1):
         name = _clean_text(col["name"])
         dtype = _clean_text(col["type"])
+        if col.get("null_count") is None:
+            lines.append(f"  {idx:02d}. {name}: {dtype}")
+            continue
         null_s = f"nulls={col['null_count']:,} ({col['null_pct']:.2f}%)"
         dist_s = (
             f"distinct={col['distinct_count']:,}"
@@ -358,6 +393,14 @@ def render_profile_textconv(profile: dict[str, Any]) -> str:
             )
             if col.get("nan_count"):
                 extra += f" nan={col['nan_count']}"
+            if col.get("inf_count"):
+                extra += f" inf={col['inf_count']}"
+        elif col["family"] == "vector":
+            dmin, dmax = col.get("min_dim"), col.get("max_dim")
+            dim_s = f"{dmin}" if dmin == dmax else f"{dmin}..{dmax}"
+            extra = f" | dim={dim_s}"
+            if col.get("nan_inf_rows"):
+                extra += f" nan_inf_rows={col['nan_inf_rows']}"
         elif col.get("top_values"):
             tops = ", ".join(
                 f"{_clean_text(tv['value'])}({tv['pct']:.1f}%)" for tv in col["top_values"][:4]
@@ -809,6 +852,7 @@ def render_html(report: dict[str, Any]) -> str:
 (function() {{
   const R = JSON.parse(document.getElementById('parqdiff-data').textContent);
   const ATOL_STEPS = [0, 1e-9, 1e-6, 1e-4, 1e-2, 0.1, 1.0];
+  const ATOL_KEYS = ['0', '1e-9', '1e-6', '1e-4', '0.01', '0.1', '1'];
 
   const el = (tag, cls, txt) => {{
     const n = document.createElement(tag);
@@ -929,7 +973,9 @@ def render_html(report: dict[str, Any]) -> str:
   rngMm.value = String(Math.min(20, R.policy.max_mismatched_pct === null ? 20 : R.policy.max_mismatched_pct));
 
   function updateSimulator() {{
-    const simAtol = ATOL_STEPS[Number(rngAtol.value)] || 0;
+    const stepIdx = Number(rngAtol.value) || 0;
+    const simAtol = ATOL_STEPS[stepIdx] || 0;
+    const simKey = ATOL_KEYS[stepIdx] || '0';
     const simNull = Number(rngNull.value);
     const simMm = Number(rngMm.value);
     document.getElementById('lbl-atol').textContent = simAtol === 0 ? '0 (exact)' : simAtol.toExponential(0);
@@ -952,7 +998,7 @@ def render_html(report: dict[str, Any]) -> str:
     if (P.max_row_delta_pct !== null && P.max_row_delta_pct !== undefined && R.summary.row_delta_pct > P.max_row_delta_pct) {{
       globalBlockers.push('row count Δ (' + R.summary.row_delta_pct.toFixed(2) + '%)');
     }}
-    if (P.max_key_churn_pct !== null && P.max_key_churn_pct !== undefined && (K.added_keys > 0 || K.removed_keys > 0) && K.key_churn_pct > P.max_key_churn_pct) {{
+    if (K.keys.length && P.max_key_churn_pct !== null && P.max_key_churn_pct !== undefined && (K.added_keys > 0 || K.removed_keys > 0) && K.key_churn_pct > P.max_key_churn_pct) {{
       globalBlockers.push('key churn (' + K.key_churn_pct.toFixed(2) + '%)');
     }}
     if (!K.keys.length && (R.summary.drifted_rows_pct || 0) > simMm) {{
@@ -966,25 +1012,16 @@ def render_html(report: dict[str, Any]) -> str:
       if (c.status === 'ADDED' && P.deny_schema_add) reasons.push('added');
       if ((c.status === 'TYPE_CHANGED' || c.type_change_kind) && P.deny_type_change) reasons.push('type');
       if (c.unit_flip && P.deny_unit_flip) reasons.push('unit flip');
+      if (P.deny_nan_inf && (c.nan_inf_delta || 0) > 0) reasons.push('NaN/Inf injected');
       if (c.null_delta_pp !== null && c.null_delta_pp !== undefined && c.null_delta_pp > simNull) reasons.push('null Δ');
+      if (P.max_zero_delta_pct !== null && P.max_zero_delta_pct !== undefined && c.zero_delta_pp !== null && c.zero_delta_pp > P.max_zero_delta_pct) reasons.push('zero Δ');
 
       if (K.keys.length) {{
-        const bf = c.baseline_profile && c.baseline_profile.family;
-        const cf = c.candidate_profile && c.candidate_profile.family;
-        const isExactInt = (bf === 'integer' && cf === 'integer');
-        const isNumeric = ['integer', 'decimal', 'float'].includes(bf) && ['integer', 'decimal', 'float'].includes(cf);
-        const matched = K.matched_1to1_keys || 1;
-        // Estimate effective mismatch pct at simAtol conservatively
         let effPct = c.mismatched_pct || 0;
-        if (simAtol < (P.atol || 0) && c.exact_mismatched_pct !== null && c.exact_mismatched_pct !== undefined) {{
-          effPct = c.exact_mismatched_pct;
-        }} else if (isNumeric && !isExactInt && simAtol >= (P.atol || 0)) {{
-          const nfPct = ((c.non_finite_mismatched_rows || 0) * 100.0) / matched;
-          if (c.max_abs_delta !== null && c.max_abs_delta !== undefined && c.max_abs_delta <= simAtol) {{
-            effPct = nfPct;
-          }}
+        if (c.tol_mismatch_pcts && Object.prototype.hasOwnProperty.call(c.tol_mismatch_pcts, simKey)) {{
+          effPct = c.tol_mismatch_pcts[simKey];
         }}
-        if (effPct > simMm) reasons.push('value drift');
+        if (effPct > simMm) reasons.push('value drift (' + effPct.toFixed(2) + '%)');
       }}
       if (reasons.length) colBlockers.push(c.name + ' (' + reasons[0] + ')');
     }});
@@ -1068,8 +1105,13 @@ def render_html(report: dict[str, Any]) -> str:
 
       const notes = [];
       if (c.unit_flip) notes.push('UNIT FLIP: ' + c.unit_flip.hint);
+      if (c.nan_inf_delta && c.nan_inf_delta > 0) notes.push('+' + fmtInt(c.nan_inf_delta) + ' NaN/Inf');
       if (c.max_abs_delta !== null && c.max_abs_delta !== undefined && (c.mismatched_rows || 0) > 0) {{
-        notes.push('max |Δ|=' + fmtNum(c.max_abs_delta));
+        const lbl = (bp && bp.family === 'vector') ? 'max L∞=' : 'max |Δ|=';
+        notes.push(lbl + fmtNum(c.max_abs_delta));
+      }}
+      if (bp && bp.family === 'vector' && bp.min_dim !== undefined && bp.min_dim !== null) {{
+        notes.push('dim=' + (bp.min_dim === bp.max_dim ? bp.min_dim : (bp.min_dim + '..' + bp.max_dim)));
       }}
       if (bp && cp && bp.p50 !== undefined && cp.p50 !== undefined) {{
         notes.push('p50: ' + fmtNum(bp.p50) + ' → ' + fmtNum(cp.p50) + ' · p95: ' + fmtNum(bp.p95) + ' → ' + fmtNum(cp.p95));
@@ -1077,6 +1119,9 @@ def render_html(report: dict[str, Any]) -> str:
         notes.push('added categories: ' + c.added_categories.join(', '));
       }} else if (c.removed_categories && c.removed_categories.length) {{
         notes.push('dropped categories: ' + c.removed_categories.join(', '));
+      }}
+      if (c.zero_delta_pp !== null && c.zero_delta_pp !== undefined && Math.abs(c.zero_delta_pp) >= 5.0) {{
+        notes.push('zeros: ' + (c.zero_delta_pp > 0 ? '+' : '') + c.zero_delta_pp.toFixed(1) + ' pp');
       }}
       tr.appendChild(el('td', 'mono', notes.join(' · ') || '—'));
       tbody.appendChild(tr);

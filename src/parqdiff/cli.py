@@ -55,11 +55,22 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("candidate", help="Candidate dataset (.parquet, dir/, glob, .csv, .tsv, .jsonl, or .duckdb::table)")
     p.add_argument("-c", "--config", help="Path to .parqdiff.toml policy configuration file")
     p.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Ignore any .parqdiff.toml in the current working directory",
+    )
+    p.add_argument(
         "-k",
         "--key",
         action="append",
         dest="keys",
         help="Primary key column(s) (repeatable or comma-separated, e.g. --key user_id,date)",
+    )
+    p.add_argument(
+        "--columns",
+        action="append",
+        dest="columns",
+        help="Compare only these column(s) (repeatable or comma-separated; keys are auto-included)",
     )
     p.add_argument(
         "--ignore-column",
@@ -69,6 +80,12 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--atol", type=float, default=None, help="Numeric absolute tolerance (default: 1e-9)")
     p.add_argument("--rtol", type=float, default=None, help="Numeric relative tolerance (default: 1e-6)")
+    p.add_argument(
+        "--hive-partitioning",
+        choices=("auto", "true", "false"),
+        default=None,
+        help="Hive partition parsing for Parquet inputs (default: auto for subdirs only)",
+    )
     p.add_argument(
         "--check",
         "--fail-on-drift",
@@ -87,6 +104,12 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Maximum allowed null-rate increase on any column in percentage points (default: 0.0)",
+    )
+    p.add_argument(
+        "--max-zero-delta-pct",
+        type=float,
+        default=None,
+        help="Maximum allowed zero-value rate increase in percentage points (catches COALESCE->0 spikes)",
     )
     p.add_argument(
         "--max-mismatched-pct",
@@ -118,12 +141,17 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--allow-duplicate-keys",
         action="store_true",
-        help="Warn instead of failing when duplicate primary keys exist in candidate",
+        help="Warn instead of failing when duplicate primary keys exist in baseline or candidate",
     )
     p.add_argument(
         "--allow-unit-flip",
         action="store_true",
         help="Warn instead of failing on ~100x / ~1000x numeric scale flips",
+    )
+    p.add_argument(
+        "--allow-nan-inf",
+        action="store_true",
+        help="Warn instead of failing when candidate injects additional NaN/Inf values",
     )
     p.add_argument(
         "--sample-limit",
@@ -134,7 +162,18 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--redact-samples",
         action="store_true",
-        help="Hash sample cell values & keys for PII-safe CI logs and HTML reports",
+        help="Hash sample cell values & keys with ephemeral HMAC for PII-safe CI logs and HTML reports",
+    )
+    p.add_argument(
+        "--memory-limit",
+        default=None,
+        help="DuckDB out-of-core memory cap (e.g. '4GB', '512MB') before spilling to temp disk",
+    )
+    p.add_argument(
+        "--threads",
+        type=int,
+        default=None,
+        help="Number of DuckDB execution threads (1..256)",
     )
     p.add_argument("--json-out", help="Write full structured JSON diff report atomically to file")
     p.add_argument("--md-out", help="Write GitHub PR Markdown summary atomically to file")
@@ -150,7 +189,9 @@ def create_compare_argparser(prog: str = "parqdiff compare") -> argparse.Argumen
 
 
 def build_policy_from_args(ns: argparse.Namespace) -> PolicyConfig:
-    if getattr(ns, "config", None):
+    if getattr(ns, "no_config", False):
+        base_pol = PolicyConfig()
+    elif getattr(ns, "config", None):
         base_pol = load_policy_toml(ns.config)
     else:
         default_toml = Path(".parqdiff.toml")
@@ -158,10 +199,10 @@ def build_policy_from_args(ns: argparse.Namespace) -> PolicyConfig:
 
     d = base_pol.to_dict()
     cli_keys = _split_csv_flags(getattr(ns, "keys", None))
-    if cli_keys:
-        d["keys"] = cli_keys
-    else:
-        d["keys"] = tuple(d["keys"])
+    d["keys"] = cli_keys if cli_keys else tuple(d["keys"])
+
+    cli_cols = _split_csv_flags(getattr(ns, "columns", None))
+    d["columns"] = cli_cols if cli_cols else tuple(d["columns"])
 
     cli_ign = _split_csv_flags(getattr(ns, "ignore_columns", None))
     if cli_ign:
@@ -174,12 +215,16 @@ def build_policy_from_args(ns: argparse.Namespace) -> PolicyConfig:
         d["atol"] = ns.atol
     if ns.rtol is not None:
         d["rtol"] = ns.rtol
+    if getattr(ns, "hive_partitioning", None) is not None:
+        d["hive_partitioning"] = ns.hive_partitioning
     if ns.fail_on_drift:
         d["fail_on_drift"] = True
     if ns.max_row_delta_pct is not None:
         d["max_row_delta_pct"] = ns.max_row_delta_pct
     if ns.max_null_delta_pct is not None:
         d["max_null_delta_pct"] = ns.max_null_delta_pct
+    if getattr(ns, "max_zero_delta_pct", None) is not None:
+        d["max_zero_delta_pct"] = ns.max_zero_delta_pct
     if ns.max_mismatched_pct is not None:
         d["max_mismatched_pct"] = ns.max_mismatched_pct
     if ns.max_key_churn_pct is not None:
@@ -194,10 +239,16 @@ def build_policy_from_args(ns: argparse.Namespace) -> PolicyConfig:
         d["deny_duplicate_keys"] = False
     if ns.allow_unit_flip:
         d["deny_unit_flip"] = False
+    if getattr(ns, "allow_nan_inf", False):
+        d["deny_nan_inf"] = False
     if ns.sample_limit is not None:
         d["sample_limit"] = ns.sample_limit
     if ns.redact_samples:
         d["redact_samples"] = True
+    if getattr(ns, "memory_limit", None) is not None:
+        d["memory_limit"] = ns.memory_limit
+    if getattr(ns, "threads", None) is not None:
+        d["threads"] = ns.threads
 
     return PolicyConfig(**d)
 
@@ -231,7 +282,13 @@ def _cmd_compare(ns: argparse.Namespace) -> int:
 
 
 def _cmd_profile(ns: argparse.Namespace) -> int:
-    prof = profile_dataset(ns.dataset, redact_samples=ns.redact_samples)
+    prof = profile_dataset(
+        ns.dataset,
+        redact_samples=ns.redact_samples,
+        compute_hash=bool(ns.json_out),
+        fast=ns.fast,
+        hive_partitioning=ns.hive_partitioning,
+    )
     if ns.json_out:
         atomic_write_text(
             ns.json_out,
@@ -242,7 +299,7 @@ def _cmd_profile(ns: argparse.Namespace) -> int:
 
 
 def _cmd_textconv(ns: argparse.Namespace) -> int:
-    prof = profile_dataset(ns.dataset, redact_samples=False)
+    prof = profile_dataset(ns.dataset, redact_samples=False, compute_hash=False, fast=True)
     sys.stdout.write(render_profile_textconv(prof))
     return 0
 
@@ -324,6 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof = sub.add_parser("profile", help="Inspect schema, candidate keys, nulls, and quantiles of a dataset")
     p_prof.add_argument("dataset", help="Dataset path (.parquet, dir/, .csv, .jsonl, or .duckdb::table)")
     p_prof.add_argument("--redact-samples", action="store_true", help="Omit raw category values")
+    p_prof.add_argument("--fast", action="store_true", help="Use zero-scan Parquet footer metadata on >100 MiB files")
+    p_prof.add_argument(
+        "--hive-partitioning",
+        choices=("auto", "true", "false"),
+        default="auto",
+        help="Hive partition parsing for Parquet inputs (default: auto)",
+    )
     p_prof.add_argument("--json-out", help="Write JSON profile to file")
 
     p_tc = sub.add_parser("textconv", help="Git textconv driver for `git diff *.parquet`")
