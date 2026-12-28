@@ -37,7 +37,7 @@ inputs:
     required: false
     default: ''
   rtol:
-    description: 'Numeric relative tolerance (e.g. 1e-5)'
+    description: 'Numeric relative tolerance (e.g. 1e-5). Up to 1e-4 it only covers float noise; IDs, counts and decimals stay exact'
     required: false
     default: ''
   max-row-delta-pct:
@@ -77,7 +77,7 @@ inputs:
     required: false
     default: 'false'
   allow-duplicate-keys:
-    description: 'Warn instead of failing when duplicate or NULL primary keys exist'
+    description: 'Warn instead of failing when duplicate or NULL primary keys exist (their rows are still compared)'
     required: false
     default: 'false'
   allow-unit-flip:

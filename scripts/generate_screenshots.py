@@ -174,7 +174,7 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
-        _capture(chrome, cli_html, assets_dir / "parqdiff-cli.png", width=1190, height=705)
+        _capture(chrome, cli_html, assets_dir / "parqdiff-cli.png", width=1190, height=900)
 
         # 3. Real `git diff *.parquet` terminal screenshot
         git_diff_out = _capture_real_git_diff_output(tmp_path).strip()

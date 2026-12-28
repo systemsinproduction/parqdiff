@@ -12,6 +12,7 @@ from .cli import build_policy_from_args, create_compare_argparser
 from .engine import compare
 from .io_sandbox import is_dataframe_like
 from .policy import ParqDiffConfigError
+from .slices import slice_operator
 
 
 def _render_notebook_card(report: dict[str, Any]) -> str:
@@ -41,8 +42,8 @@ def _render_notebook_card(report: dict[str, Any]) -> str:
             noun = "drifted rows"
         slice_html = (
             f'<div style="margin-top:8px;padding:7px 10px;background:#fffcf0;border:1px solid #dad8ce;border-radius:4px;font-size:12.5px;">'
-            f"<strong>Root-cause slice{tgt_label}:</strong> <code>{html.escape(str(sl['column']))} = {html.escape(repr(sl['value']))}</code> "
-            f"explains <strong>{sl['share_of_all_drift_pct']:.1f}%</strong> of {noun} ({sl['lift']:.2f}&times; lift)"
+            f"<strong>Root-cause slice{tgt_label}:</strong> <code>{html.escape(str(sl['column']))} {slice_operator(sl)} {html.escape(repr(sl['value']))}</code> "
+            f"holds <strong>{sl['share_of_all_drift_pct']:.1f}%</strong> of {noun} ({sl['lift']:.2f}&times; lift)"
             f"</div>"
         )
 

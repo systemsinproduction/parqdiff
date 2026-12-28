@@ -434,7 +434,7 @@ def test_p1_10_and_p2_keyless_string_inf_cross_format_and_binary_geoparquet_kv(t
     csv_p.write_text("id,score\n1,10.0\n2,20.0\n", encoding="utf-8")
     _write_sql_parquet(pq_p, "SELECT 2 AS id, CAST(20.0 AS DOUBLE) AS score UNION ALL SELECT 1, 10.0")
     rep_cross = parqdiff.compare(csv_p, pq_p, PolicyConfig(deny_type_change=False))
-    assert rep_cross["verdict"] == "WITHIN_TOLERANCE"
+    assert rep_cross["verdict"] == "IDENTICAL"  # the CSV is read with the Parquet types
     assert rep_cross["gate_passed"] is True
     assert rep_cross["summary"]["drifted_rows"] == 0
 

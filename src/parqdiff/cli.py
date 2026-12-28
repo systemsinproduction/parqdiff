@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 from pathlib import Path
 import sys
+import traceback
 from typing import Sequence
 import webbrowser
 
@@ -42,8 +45,9 @@ def _split_csv_flags(items: list[str] | None) -> tuple[str, ...]:
     out: list[str] = []
     seen: set[str] = set()
     for raw in items:
-        for part in raw.split(","):
-            cleaned = part.strip()
+        # CSV rules, so a name that contains a comma or outer spaces can be quoted: '"a,b"'
+        for part in next(csv.reader([raw], skipinitialspace=True), []):
+            cleaned = part if f'"{part}"' in raw else part.strip()
             if cleaned and cleaned not in seen:
                 seen.add(cleaned)
                 out.append(cleaned)
@@ -79,7 +83,7 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
         help="Column(s) to exclude from comparison (repeatable or comma-separated)",
     )
     p.add_argument("--atol", type=float, default=None, help="Numeric absolute tolerance (default: 1e-9)")
-    p.add_argument("--rtol", type=float, default=None, help="Numeric relative tolerance (default: 1e-6)")
+    p.add_argument("--rtol", type=float, default=None, help="Numeric relative tolerance (default: 1e-6). Up to 1e-4 it only covers float noise: IDs, counts and decimals stay exact")
     p.add_argument(
         "--hive-partitioning",
         choices=("auto", "true", "false"),
@@ -141,7 +145,7 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--allow-duplicate-keys",
         action="store_true",
-        help="Warn instead of failing when duplicate primary keys exist in baseline or candidate",
+        help="Warn instead of failing when duplicate or NULL primary keys exist (their rows are still compared)",
     )
     p.add_argument(
         "--allow-unit-flip",
@@ -391,6 +395,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--json-out", help="Write JSON profile to file")
 
     p_tc = sub.add_parser("textconv", help="Git textconv driver for `git diff *.parquet`")
+    p_tc.add_argument(
+        "--cache-key",
+        help="Ignored. `install-git` sets it so git drops cached output from older versions",
+    )
     p_tc.add_argument("dataset", help="File path supplied by git diff")
 
     p_git = sub.add_parser("install-git", help="Configure local Git repo so `git diff *.parquet` works natively")
@@ -428,6 +436,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _use_safe_output(utf8: bool) -> None:
+    """Never crash because the console or pipe cannot show a character (Windows: cp1252, cp437).
+
+    Git expects UTF-8 from a textconv program; elsewhere such characters are printed as '?'.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            if utf8:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            else:
+                stream.reconfigure(errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     # Ergonomic shorthand: `parqdiff [--flags] old.parquet new.parquet` -> `parqdiff compare ...`
@@ -438,6 +459,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         args_list = ["compare", *args_list]
 
+    _use_safe_output(utf8=args_list[:1] == ["textconv"])
     parser = build_parser()
     if not args_list:
         parser.print_help(sys.stdout)
@@ -464,6 +486,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except ParqDiffConfigError as exc:
         sys.stderr.write(f"parqdiff error: {exc}\n")
+        return 2
+    except Exception:
+        # Exit code 1 means "the data breached a gate", so a bug in parqdiff must not use it.
+        traceback.print_exc()
+        sys.stderr.write("parqdiff error: unexpected internal error (please report it)\n")
         return 2
 
 

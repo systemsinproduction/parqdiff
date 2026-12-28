@@ -26,6 +26,10 @@ class DiffViolationError(ParqDiffError, AssertionError):
         self.report = report
 
 
+DEFAULT_RTOL = 1e-6
+# Up to here `rtol` only means float noise (NumPy and Polars default to 1e-5). A larger value is a
+# tolerance the user chose for the data itself.
+NOISE_RTOL = 1e-4
 _ALLOWED_TOP_SECTIONS = frozenset({"diff", "gates", "output", "runtime"})
 _ALLOWED_DIFF_KEYS = frozenset(
     {"keys", "columns", "ignore_columns", "atol", "rtol", "hive_partitioning"}
@@ -50,6 +54,11 @@ _ALLOWED_OUTPUT_KEYS = frozenset({"sample_limit", "redact_samples"})
 _ALLOWED_RUNTIME_KEYS = frozenset({"memory_limit", "threads"})
 _VALID_HIVE_MODES = frozenset({"auto", "true", "false"})
 _MEM_LIMIT_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+
+
+def as_names(value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Accept one column name or several; `keys="id"` must not mean the columns "i" and "d"."""
+    return (value,) if isinstance(value, str) else tuple(value)
 
 
 def _expect_bool(val: Any, name: str) -> bool:
@@ -89,7 +98,7 @@ def _expect_str_list(val: Any, name: str) -> list[str]:
     for idx, item in enumerate(val):
         if not isinstance(item, str) or not item.strip():
             raise ParqDiffConfigError(f"'{name}[{idx}]' must be a non-empty string")
-        cleaned = item.strip()
+        cleaned = item  # kept as written: real column names can start or end with a space
         if "\x00" in cleaned:
             raise ParqDiffConfigError(f"'{name}[{idx}]' must not contain NUL bytes")
         if cleaned not in seen:
@@ -122,7 +131,7 @@ class PolicyConfig:
     columns: tuple[str, ...] = field(default_factory=tuple)
     ignore_columns: tuple[str, ...] = field(default_factory=tuple)
     atol: float = 1e-9
-    rtol: float = 1e-6
+    rtol: float = DEFAULT_RTOL
     hive_partitioning: str = "auto"
     fail_on_drift: bool = False
     max_row_delta_pct: float | None = None
@@ -142,6 +151,8 @@ class PolicyConfig:
     threads: int | None = None
 
     def __post_init__(self) -> None:
+        for name in ("keys", "columns", "ignore_columns"):
+            object.__setattr__(self, name, as_names(getattr(self, name)))
         _expect_nonneg_float(self.atol, "atol")
         _expect_nonneg_float(self.rtol, "rtol")
         _expect_hive_mode(self.hive_partitioning, "hive_partitioning")

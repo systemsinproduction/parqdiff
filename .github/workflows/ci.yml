@@ -38,6 +38,59 @@ jobs:
           python -m build
           twine check dist/*
 
+  oldest-duckdb:
+    name: oldest supported DuckDB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install with the lowest DuckDB version allowed by pyproject.toml
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          python -m pip install "duckdb==$(python -c "import re; print(re.search(r'duckdb>=([0-9.]+)', open('pyproject.toml').read())[1])")"
+      - name: Run test suite
+        run: pytest -v -W error
+
+  github-action:
+    name: GitHub Action (action.yml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create sample data
+        run: |
+          printf 'id,region,price\n1,eu,1.5\n2,us,2.5\n3,eu,3.5\n' > base.csv
+          sed 's/2.5/9.5/' base.csv > changed.csv
+      - name: Unchanged data must pass
+        id: same
+        uses: ./
+        with:
+          baseline: base.csv
+          candidate: base.csv
+          keys: id
+      - name: Changed data must fail
+        id: changed
+        continue-on-error: true
+        uses: ./
+        with:
+          baseline: base.csv
+          candidate: changed.csv
+          keys: id
+          html-out: changed.html
+      - name: Check results and outputs
+        env:
+          SAME: ${{ steps.same.outcome }}/${{ steps.same.outputs.gate-passed }}/${{ steps.same.outputs.verdict }}
+          CHANGED: ${{ steps.changed.outcome }}/${{ steps.changed.outputs.gate-passed }}/${{ steps.changed.outputs.drifted-rows }}
+          RECEIPT: ${{ steps.changed.outputs.receipt-sha256 }}
+        run: |
+          echo "$SAME $CHANGED $RECEIPT"
+          test "$SAME" = "success/true/IDENTICAL"
+          test "$CHANGED" = "failure/false/1"
+          test "${#RECEIPT}" -eq 64
+          test -s changed.html
+
   windows-smoke:
     name: windows-smoke
     runs-on: windows-latest

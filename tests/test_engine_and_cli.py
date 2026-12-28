@@ -60,7 +60,7 @@ def test_demo_detects_all_five_silent_pipeline_bugs(tmp_path: Path) -> None:
 
     # Verify benign 1e-11 jitter on embedding_l2_norm passed under atol=1e-6!
     cols_by_name = {c["name"]: c for c in report["columns"]}
-    assert cols_by_name["embedding_l2_norm"]["status"] == "IDENTICAL"
+    assert cols_by_name["embedding_l2_norm"]["status"] == "WITHIN_TOLERANCE"  # 1e-11 jitter
     assert cols_by_name["embedding_l2_norm"]["mismatched_rows"] == 0
 
     # Verify root-cause slice attribution isolated payment_gateway = 'apac_v2'

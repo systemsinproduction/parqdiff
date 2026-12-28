@@ -265,4 +265,6 @@ def test_geoparquet_crs_change_detected(tmp_path: Path) -> None:
         f"(FORMAT PARQUET, KV_METADATA {{geo: '{meta_4326}'}})"
     )
     con.close()
-    assert main([str(corrupt_geo), str(p1)]) == 2
+    # DuckDB 1.5 parses geometry itself and refuses the file; older versions compare the raw bytes.
+    parses_geometry = tuple(int(x) for x in duckdb.__version__.split(".")[:2]) >= (1, 5)
+    assert main([str(corrupt_geo), str(p1), "--check", "--no-config"]) == (2 if parses_geometry else 1)

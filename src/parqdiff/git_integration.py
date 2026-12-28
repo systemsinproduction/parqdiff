@@ -8,6 +8,8 @@ import shutil
 import subprocess  # nosec B404
 import sys
 
+import duckdb
+
 from .policy import ParqDiffConfigError
 from .reports import atomic_write_text
 
@@ -16,6 +18,8 @@ _ATTR_LINES = (
     "*.pq diff=parqdiff",
     "*.geoparquet diff=parqdiff",
 )
+# Raise this when the text printed by `parqdiff textconv` changes.
+_TEXTCONV_FORMAT = 2
 _UNSAFE_SHELL_CHARS = frozenset({'"', "'", "$", "`", "\\", "\n", "\r", "\x00", ";", "&", "|"})
 
 
@@ -40,7 +44,8 @@ def install_git_diff(
     proc = subprocess.run(  # nosec B603
         [git_bin, "-C", str(root_p), "rev-parse", "--show-toplevel", "--git-dir"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         check=False,
     )
     if proc.returncode != 0:
@@ -65,6 +70,9 @@ def install_git_diff(
         py_posix = py_abspath.replace("\\", "/")
         _validate_safe_exec_path(py_posix)
         textconv_cmd = f'"{py_posix}" -m parqdiff.cli textconv'
+    # git caches textconv output until this command changes. The content digest also depends on
+    # DuckDB's hash function, so its version is part of the key.
+    textconv_cmd += f" --cache-key {_TEXTCONV_FORMAT}-{duckdb.__version__}"
 
     for cfg_key, cfg_val in (
         ("diff.parqdiff.textconv", textconv_cmd),
@@ -74,7 +82,8 @@ def install_git_diff(
         c_proc = subprocess.run(  # nosec B603
             [git_bin, "-C", str(top_level), "config", "--local", cfg_key, cfg_val],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=False,
         )
         if c_proc.returncode != 0:

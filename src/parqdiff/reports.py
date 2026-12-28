@@ -11,6 +11,7 @@ import tempfile
 from typing import Any
 
 from .policy import ParqDiffConfigError
+from .slices import slice_operator
 
 # Strip C0 controls, DEL, C1 controls (\x80-\x9f incl. CSI \x9b), line separators, and BiDi overrides
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
@@ -114,6 +115,63 @@ def _fmt_num(val: Any) -> str:
     return _clean_text(val)
 
 
+# A key column that did not change is not worth a line; everything else that differs is.
+_SHOWN_STATUSES = frozenset(
+    {"DRIFTED", "WITHIN_TOLERANCE", "ADDED", "REMOVED", "TYPE_CHANGED", "SKIPPED"}
+)
+
+
+def _pct_cell(count: int, pct: float | None) -> str:
+    """`1 (<0.01%)`: a small non-zero share must not read as zero."""
+    pct = pct or 0.0
+    shown = "<0.01%" if count > 0 and pct < 0.01 else f"{pct:.2f}%"
+    return f"{count:,} ({shown})"
+
+
+def _mismatch_cell(col: dict[str, Any]) -> str:
+    if col["status"] == "WITHIN_TOLERANCE":
+        count = col["exact_mismatched_rows"]
+        return f"{_pct_cell(count, col['exact_mismatched_pct'])} within tol."
+    extra = col.get("excluded_mismatched_rows") or 0
+    if col.get("mismatched_rows") is None and not extra:
+        return "-"
+    cell = _pct_cell(col.get("mismatched_rows") or 0, col.get("mismatched_pct"))
+    return f"{cell} +{extra:,} dup-key" if extra else cell
+
+
+def _varied_samples(samples: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The first example of every column, then second examples, and so on."""
+    seen: dict[str, int] = {}
+    ranked: list[tuple[int, int]] = []
+    for i, sample in enumerate(samples):
+        nth = seen[sample["column"]] = seen.get(sample["column"], 0) + 1
+        ranked.append((nth, i))
+    return [samples[i] for _, i in sorted(ranked)[:limit]]
+
+
+def _slice_search_notes(report: dict[str, Any]) -> list[str]:
+    """Say what the slice search did not look at, so that silence is not read as 'no cause'."""
+    search = report.get("slice_search")
+    if not search:
+        return []
+    notes: list[str] = []
+    if not report["root_cause_slices"]:
+        notes.append(
+            f"No slice stands out: the drift is not concentrated in any value of the "
+            f"{len(search['searched'])} column(s) searched."
+        )
+    if search["skipped"]:
+        names = [f"{s['column']} ({s['reason']})" for s in search["skipped"]]
+        more = f", +{len(names) - 5} more" if len(names) > 5 else ""
+        notes.append(f"Not searched: {', '.join(names[:5])}{more}")
+    if search["out_of_memory"]:
+        notes.append(
+            "Not searched, out of memory (raise --memory-limit): "
+            + ", ".join(search["out_of_memory"][:8])
+        )
+    return notes
+
+
 def render_terminal(report: dict[str, Any]) -> str:
     """Render a crisp, terminal-escape-safe plain-text summary of a DiffReport."""
     b = report["baseline"]
@@ -156,6 +214,12 @@ def render_terminal(report: dict[str, Any]) -> str:
             if (k.get("ambiguous_duplicate_keys") or 0) > 0
             else ""
         )
+        ex_rows = max(k.get("excluded_rows_baseline") or 0, k.get("excluded_rows_candidate") or 0)
+        if ex_rows:
+            excl_s += (
+                f"  |  {ex_rows:,} row(s) with duplicate/NULL keys compared as whole rows, "
+                f"{k['excluded_rows_differing']:,} differ"
+            )
         lines.append(
             f"Keys ({safe_keys}): "
             f"{k['matched_1to1_keys']:,} matched 1:1  |  "
@@ -170,7 +234,18 @@ def render_terminal(report: dict[str, Any]) -> str:
         )
 
     lines.append(
-        f"Columns  : {s['columns_identical']} identical  |  {s['columns_drifted']} drifted  |  "
+        f"Columns  : {s['columns_identical']} identical  |  "
+        + (
+            f"{s['columns_within_tolerance']} within tolerance  |  "
+            if s["columns_within_tolerance"]
+            else ""
+        )
+        + (
+            f"{s['columns_same_stats']} same statistics (not proof of no change)  |  "
+            if s["columns_same_stats"]
+            else ""
+        )
+        + f"{s['columns_drifted']} drifted  |  "
         f"+{s['columns_added']} added  |  -{s['columns_removed']} removed  |  "
         f"{s['columns_type_changed']} type-changed  |  {s['columns_ignored']} ignored"
     )
@@ -190,6 +265,7 @@ def render_terminal(report: dict[str, Any]) -> str:
     if report["root_cause_slices"]:
         lines.append("")
         lines.append("Root-Cause Slice Attribution:")
+        lines.append("  (where the drift is, not proof of why)")
         for sl in report["root_cause_slices"]:
             kind = sl.get("kind", "value_drift")
             tgt = _clean_text(sl.get("target_column") or "dataset")
@@ -197,16 +273,18 @@ def render_terminal(report: dict[str, Any]) -> str:
             denom = sl.get("target_drifted_rows") or s["drifted_rows"]
             sval_clean = _clean_text(sl["value"])
             lines.append(
-                f"  -> {_clean_text(sl['column'])} = {sval_clean!r} explains "
+                f"  -> {_clean_text(sl['column'])} {slice_operator(sl)} {sval_clean!r} holds "
                 f"{sl['share_of_all_drift_pct']:.1f}% of {tgt_phrase} "
                 f"({sl['drifted_rows_in_slice']:,}/{denom:,} rows, "
                 f"{sl['lift']:.2f}x lift; slice rate {sl['slice_drift_rate_pct']:.1f}%)"
             )
+    for note in _slice_search_notes(report):
+        lines.append(f"  {_clean_text(note)}")
 
     interesting = [
         col
         for col in report["columns"]
-        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED", "SKIPPED")
+        if col["status"] in _SHOWN_STATUSES
         or abs(col.get("null_delta_pp") or 0.0) >= 0.5
         or int(col.get("nan_inf_delta") or 0) > 0
     ]
@@ -214,19 +292,16 @@ def render_terminal(report: dict[str, Any]) -> str:
         lines.append("")
         lines.append("Column Changes & Drift:")
         lines.append(
-            f"  {'Column':<24} {'Status':<13} {'Type':<22} {'Mismatched':<16} {'Null Δ':<12} {'Note'}"
+            f"  {'Column':<24} {'Status':<17} {'Type':<22} {'Mismatched':<30} {'Null Δ':<12} {'Note'}"
         )
-        lines.append("  " + "-" * 76)
+        lines.append("  " + "-" * 112)
         for col in interesting[:25]:
             cname = _clean_text(col["name"])[:23]
             st = _clean_text(col["status"])
             bt = _clean_text(col.get("base_type") or "-")
             ct = _clean_text(col.get("cand_type") or "-")
             t_disp = (bt if bt == ct else f"{bt}->{ct}")[:21]
-            if col.get("mismatched_rows") is not None:
-                mm_disp = f"{col['mismatched_rows']:,} ({col['mismatched_pct']:.2f}%)"
-            else:
-                mm_disp = "-"
+            mm_disp = _mismatch_cell(col)
             nd = _clamp_zero(col.get("null_delta_pp"))
             nd_disp = f"{'+' if (nd or 0) >= 0 else ''}{nd:.2f} pp" if nd is not None else "-"
             notes: list[str] = []
@@ -245,7 +320,17 @@ def render_terminal(report: dict[str, Any]) -> str:
             if ed is not None and abs(ed) >= 5.0:
                 notes.append(f'empty "" {"+" if ed > 0 else ""}{ed:.1f} pp')
             lines.append(
-                f"  {cname:<24} {st:<13} {t_disp:<22} {mm_disp:<16} {nd_disp:<12} {'; '.join(notes)}"
+                f"  {cname:<24} {st:<17} {t_disp:<22} {mm_disp:<30} {nd_disp:<12} {'; '.join(notes)}"
+            )
+
+    samples = report.get("sample_mismatches") or []
+    if samples:
+        lines.append("")
+        lines.append("Example Changes (key: column: baseline -> candidate):")
+        for sm in _varied_samples(samples, 5):
+            lines.append(
+                f"  {_clean_text(sm['key'])}: {_clean_text(sm['column'])}: "
+                f"{_clean_text(sm['baseline'])} -> {_clean_text(sm['candidate'])}"
             )
 
     lines.append("")
@@ -291,13 +376,15 @@ def render_markdown(report: dict[str, Any]) -> str:
 
     if report["root_cause_slices"]:
         out.append("### Root-Cause Slice Attribution")
+        out.append("_Where the drift is, not proof of why._")
+        out.append("")
         for sl in report["root_cause_slices"]:
             kind = sl.get("kind", "value_drift")
             tgt = _md_code(sl["target_column"]) if sl.get("target_column") else "dataset"
             tgt_phrase = _md_cell(sl["target_column"]) if kind in ("removed_rows", "added_rows") else f"{tgt} drift"
             denom = sl.get("target_drifted_rows") or s["drifted_rows"]
             out.append(
-                f"- {_md_code(sl['column'])} = {_md_code(sl['value'])} explains "
+                f"- {_md_code(sl['column'])} {slice_operator(sl)} {_md_code(sl['value'])} holds "
                 f"**{sl['share_of_all_drift_pct']:.1f}%** of {tgt_phrase} "
                 f"(`{sl['drifted_rows_in_slice']:,} / {denom:,}`, **{sl['lift']:.2f}× lift**)"
             )
@@ -306,7 +393,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     changed_cols = [
         col
         for col in report["columns"]
-        if col["status"] in ("DRIFTED", "ADDED", "REMOVED", "TYPE_CHANGED", "SKIPPED")
+        if col["status"] in _SHOWN_STATUSES
         or abs(col.get("null_delta_pp") or 0.0) >= 0.5
         or int(col.get("nan_inf_delta") or 0) > 0
     ]
@@ -318,11 +405,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             bt = col.get("base_type") or "—"
             ct = col.get("cand_type") or "—"
             t_str = _md_code(bt) if bt == ct else f"{_md_code(bt)} → {_md_code(ct)}"
-            mm = (
-                f"{col['mismatched_rows']:,} ({col['mismatched_pct']:.2f}%)"
-                if col.get("mismatched_rows") is not None
-                else "—"
-            )
+            mm = _md_cell(_mismatch_cell(col)) if _mismatch_cell(col) != "-" else "—"
             nd = _clamp_zero(col.get("null_delta_pp"))
             nd_s = f"{'+' if (nd or 0) >= 0 else ''}{nd:.2f} pp" if nd is not None else "—"
             detail_parts: list[str] = []
@@ -402,15 +485,16 @@ def render_profile_textconv(profile: dict[str, Any]) -> str:
             continue
         null_s = f"nulls={col['null_count']:,} ({col['null_pct']:.2f}%)"
         dist_s = (
-            f"distinct={col['distinct_count']:,}"
+            f"distinct={'~' if col.get('distinct_is_estimate') else ''}{col['distinct_count']:,}"
             if col.get("distinct_count") is not None
             else "distinct=n/a"
         )
         extra = ""
+        approx = "~" if col.get("quantiles_are_estimates") else ""
         if col["family"] in ("integer", "decimal", "float") and col.get("finite_count", 0) > 0:
             extra = (
-                f" | min={_fmt_num(col.get('min'))} p50={_fmt_num(col.get('p50'))} "
-                f"p95={_fmt_num(col.get('p95'))} max={_fmt_num(col.get('max'))} "
+                f" | min={_fmt_num(col.get('min'))} p50={approx}{_fmt_num(col.get('p50'))} "
+                f"p95={approx}{_fmt_num(col.get('p95'))} max={_fmt_num(col.get('max'))} "
                 f"mean={_fmt_num(col.get('mean'))}"
             )
             if col.get("nan_count"):
@@ -448,6 +532,12 @@ def _safe_json_for_html_script(data: dict[str, Any]) -> str:
 def render_html(report: dict[str, Any]) -> str:
     """Render an interactive, zero-egress Flexoki warm-paper HTML diff & forensic report."""
     payload_json = _safe_json_for_html_script(report)
+    notes = _slice_search_notes(report)
+    if report["root_cause_slices"]:
+        notes.insert(0, "Slices show where the drift is, not proof of why.")
+    slice_notes = "".join(
+        f'<p style="font-size:13px;margin:6px 0 12px;">{html.escape(_clean_text(n))}</p>' for n in notes
+    )
     title_str = html.escape(
         _clean_text(
             f"parqdiff · {report['baseline']['display_name']} vs {report['candidate']['display_name']}"
@@ -815,8 +905,9 @@ def render_html(report: dict[str, Any]) -> str:
   <section class="grid-2">
     <div class="panel">
       <p class="kicker">Root-Cause Forensics &amp; Policy Checks</p>
-      <h2>Why &amp; Where Data Changed</h2>
+      <h2>Where the Data Changed</h2>
       <div id="slices-box"></div>
+      {slice_notes}
       <ul class="viol-list" id="viol-list"></ul>
     </div>
     <div class="panel">
@@ -935,14 +1026,14 @@ def render_html(report: dict[str, Any]) -> str:
     }},
     {{
       lbl: 'Columns Identical vs Drifted',
-      val: R.summary.columns_identical + ' / ' + (R.summary.columns_identical + R.summary.columns_drifted),
-      note: R.summary.columns_drifted + ' drifted · +' + R.summary.columns_added + ' added · -' + R.summary.columns_removed + ' removed · ' + R.summary.columns_type_changed + ' type'
+      val: R.summary.columns_identical + ' / ' + (R.summary.columns_identical + R.summary.columns_within_tolerance + R.summary.columns_same_stats + R.summary.columns_drifted),
+      note: R.summary.columns_drifted + ' drifted · ' + R.summary.columns_within_tolerance + ' within tolerance · +' + R.summary.columns_added + ' added · -' + R.summary.columns_removed + ' removed · ' + R.summary.columns_type_changed + ' type'
     }},
     {{
       lbl: 'Top Root-Cause Slice',
       val: (R.root_cause_slices && R.root_cause_slices.length) ? R.root_cause_slices[0].share_of_all_drift_pct.toFixed(1) + '%' : 'None',
       note: (R.root_cause_slices && R.root_cause_slices.length)
-        ? R.root_cause_slices[0].column + '=' + R.root_cause_slices[0].value + ' on ' + (R.root_cause_slices[0].target_column || 'rows') + ' (' + R.root_cause_slices[0].lift.toFixed(1) + '× lift)'
+        ? R.root_cause_slices[0].column + (R.root_cause_slices[0].value_count > 1 ? ' in ' : '=') + R.root_cause_slices[0].value + ' on ' + (R.root_cause_slices[0].target_column || 'rows') + ' (' + R.root_cause_slices[0].lift.toFixed(1) + '× lift)'
         : (R.summary.drifted_rows > 0 ? 'Distributed across population' : '0 drifted rows')
     }}
   ];
@@ -960,7 +1051,7 @@ def render_html(report: dict[str, Any]) -> str:
       const top = el('div', 'slice-top');
       const slNoun = (sl.kind === 'removed_rows' || sl.kind === 'added_rows') ? (sl.target_column || 'rows') : 'drift';
       top.append(
-        el('strong', '', sl.column + ' = "' + sl.value + '"' + (sl.target_column ? '  →  ' + sl.target_column : '')),
+        el('strong', '', sl.column + (sl.value_count > 1 ? ' in "' : ' = "') + sl.value + '"' + (sl.target_column ? '  →  ' + sl.target_column : '')),
         el('span', '', sl.share_of_all_drift_pct.toFixed(1) + '% of ' + slNoun + ' (' + sl.lift.toFixed(2) + '× lift)')
       );
       const tr = el('div', 'bar-track');
@@ -1017,6 +1108,9 @@ def render_html(report: dict[str, Any]) -> str:
       const anyDupOrNull = (K.baseline_duplicate_extra_rows || 0) + (K.baseline_null_key_rows || 0)
         + (K.candidate_duplicate_extra_rows || 0) + (K.candidate_null_key_rows || 0);
       if (anyDupOrNull > 0) globalBlockers.push('duplicate/NULL primary keys');
+    }}
+    if (K.keys.length && !P.deny_duplicate_keys && (K.excluded_rows_differing_pct || 0) > simMm) {{
+      globalBlockers.push('rows with duplicate/NULL keys differ (' + fmtInt(K.excluded_rows_differing) + ')');
     }}
     if (P.max_row_delta_pct !== null && P.max_row_delta_pct !== undefined && R.summary.row_delta_pct > P.max_row_delta_pct) {{
       globalBlockers.push('row count Δ (' + R.summary.row_delta_pct.toFixed(2) + '%)');
@@ -1110,16 +1204,18 @@ def render_html(report: dict[str, Any]) -> str:
       tr.appendChild(el('td', 'mono', c.name + (c.is_key ? ' [KEY]' : '')));
 
       const tdSt = el('td');
-      const bCls = ['IDENTICAL','KEY'].includes(c.status) ? 'badge pass' : (c.status === 'IGNORED' ? 'badge warn' : 'badge fail');
+      const bCls = ['IDENTICAL','KEY','WITHIN_TOLERANCE'].includes(c.status) ? 'badge pass' : (['IGNORED','SAME_STATS'].includes(c.status) ? 'badge warn' : 'badge fail');
       tdSt.appendChild(el('span', bCls, c.status));
       tr.appendChild(tdSt);
 
       const bt = c.base_type || '—', ct = c.cand_type || '—';
       tr.appendChild(el('td', 'mono', bt === ct ? bt : (bt + ' → ' + ct)));
 
-      const mmTxt = (c.mismatched_rows !== null && c.mismatched_rows !== undefined)
-        ? fmtInt(c.mismatched_rows) + ' (' + c.mismatched_pct.toFixed(2) + '%)'
-        : '—';
+      const cnt = (n, p) => fmtInt(n) + ' (' + (n > 0 && p < 0.01 ? '<0.01' : (p || 0).toFixed(2)) + '%)';
+      let mmTxt = '—';
+      if (c.status === 'WITHIN_TOLERANCE') mmTxt = cnt(c.exact_mismatched_rows, c.exact_mismatched_pct) + ' within tolerance';
+      else if (c.mismatched_rows !== null && c.mismatched_rows !== undefined) mmTxt = cnt(c.mismatched_rows, c.mismatched_pct);
+      if (c.excluded_mismatched_rows) mmTxt += ' + ' + fmtInt(c.excluded_mismatched_rows) + ' in duplicate-key rows';
       tr.appendChild(el('td', 'num', mmTxt));
 
       const bp = c.baseline_profile, cp = c.candidate_profile;
@@ -1143,7 +1239,7 @@ def render_html(report: dict[str, Any]) -> str:
       if (bp && bp.family === 'vector' && bp.min_dim !== undefined && bp.min_dim !== null) {{
         notes.push('dim=' + (bp.min_dim === bp.max_dim ? bp.min_dim : (bp.min_dim + '..' + bp.max_dim)));
       }}
-      if (bp && cp && bp.p50 !== undefined && cp.p50 !== undefined) {{
+      if (bp && cp && bp.p50 !== undefined && cp.p50 !== undefined && bp.p50 !== null) {{
         notes.push('p50: ' + fmtNum(bp.p50) + ' → ' + fmtNum(cp.p50) + ' · p95: ' + fmtNum(bp.p95) + ' → ' + fmtNum(cp.p95));
       }} else if (c.added_categories && c.added_categories.length) {{
         notes.push('added categories: ' + c.added_categories.join(', '));

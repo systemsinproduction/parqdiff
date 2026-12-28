@@ -25,6 +25,7 @@ _CSV_EXTS = frozenset({".csv"})
 _TSV_EXTS = frozenset({".tsv"})
 _JSON_EXTS = frozenset({".jsonl", ".ndjson", ".json"})
 _DUCKDB_EXTS = frozenset({".duckdb", ".db"})
+_BYTES_PER_THREAD = 128 * 1000**2
 _LFS_HEADER = b"version https://git-lfs.github.com/spec/v1"
 
 
@@ -35,13 +36,24 @@ def quote_ident(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
 
+def exact_number_text_sql(expr: str, family: str) -> str:
+    """Text of a number that is equal for 5 and 5.0, and never merges integers beyond 2^53."""
+    if family != "float":
+        return f"CAST({expr} AS VARCHAR)"
+    val = f"CAST({expr} AS DOUBLE)"
+    return (
+        f"(CASE WHEN isfinite({val}) AND {val} = trunc({val}) AND ABS({val}) < 1e37 "
+        f"THEN CAST(CAST({val} AS HUGEINT) AS VARCHAR) ELSE CAST({val} AS VARCHAR) END)"
+    )
+
+
 def is_dataframe_like(obj: Any) -> bool:
     """Detect in-memory pandas, polars, pyarrow, or DuckDB tabular objects without importing them."""
     if isinstance(obj, (str, Path, bytes, os.PathLike)):
         return False
     mod = getattr(type(obj), "__module__", "") or ""
     cls_name = type(obj).__name__
-    if mod.startswith("pandas.") and cls_name == "DataFrame":
+    if mod.split(".")[0] == "pandas" and cls_name == "DataFrame":
         return True
     if mod.startswith("polars.") and cls_name in ("DataFrame", "LazyFrame"):
         return True
@@ -52,6 +64,15 @@ def is_dataframe_like(obj: Any) -> bool:
     if callable(getattr(obj, "__arrow_c_stream__", None)):
         return True
     return False
+
+
+def _memory_bytes(limit: str) -> int:
+    """'512MB' -> 512000000, '1GiB' -> 1073741824 (the format is validated by the policy)."""
+    match = re.fullmatch(r"([\d.]+)\s*([KMGT]?)(i?)B", limit.strip(), re.IGNORECASE)
+    if match is None:
+        raise ParqDiffConfigError(f"Unrecognised memory limit: {limit!r}")
+    power = " KMGT".index(match[2].upper() or " ")
+    return int(float(match[1]) * (1024 if match[3] else 1000) ** power)
 
 
 def parse_git_lfs_pointer(path: str | Path) -> dict[str, str] | None:
@@ -193,6 +214,27 @@ def _resolve_hive_flag(hive_partitioning: str, internal_keys: tuple[str, ...]) -
     return len(internal_keys) > 0
 
 
+def _refuse_lakehouse_files(raw: str, folder: Path, *, parents: bool = True) -> None:
+    """Fail closed when `folder` is, or lies inside, a Delta Lake or Apache Iceberg table.
+
+    Such tables keep the files of deleted and old rows next to the live ones, and only the
+    transaction log says which count. Reading all of them would silently mix the two.
+    """
+    for d in (folder, *folder.parents) if parents else (folder,):
+        metadata = d / "metadata"
+        if (d / "_delta_log").is_dir():
+            kind, snapshot = "Delta Lake", "DeltaTable(path).to_pyarrow_table()"
+        elif metadata.is_dir() and any(metadata.glob("*.metadata.json")):
+            kind, snapshot = "Apache Iceberg", "table.scan().to_arrow()"
+        else:
+            continue
+        raise ParqDiffConfigError(
+            f"Detected {kind} table directory at {str(d)!r} ({raw!r}): its Parquet files include "
+            f"deleted and old rows. Compare a snapshot instead (in Python, pass {snapshot} to "
+            "parqdiff.compare), or name one single Parquet file."
+        )
+
+
 def resolve_dataset(
     spec: str | Path | Any,
     *,
@@ -250,21 +292,12 @@ def resolve_dataset(
             raise ParqDiffConfigError(f"'::table' syntax cannot target a directory: {raw!r}")
         root_real = p.resolve()
 
-        # Fail closed on transactional lakehouse table directories (Delta Lake / Apache Iceberg)
-        if (root_real / "_delta_log").is_dir():
-            raise ParqDiffConfigError(
-                f"Detected Delta Lake table directory ({raw!r}): raw directory scanning would include "
-                "deleted/uncommitted transaction files. Export a snapshot or pass specific Parquet files."
-            )
-        meta_dir = root_real / "metadata"
-        if meta_dir.is_dir() and any(meta_dir.glob("*.metadata.json")):
-            raise ParqDiffConfigError(
-                f"Detected Apache Iceberg table directory ({raw!r}): raw directory scanning would include "
-                "historical/deleted snapshot files. Export a snapshot or pass specific Parquet files."
-            )
+        _refuse_lakehouse_files(raw, root_real)
 
         collected: list[str] = []
         for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
+            if "_delta_log" in dirnames or "metadata" in dirnames:
+                _refuse_lakehouse_files(raw, Path(dirpath), parents=False)
             safe_dirs: list[str] = []
             for d in sorted(dirnames):
                 if d.startswith(".") or d.startswith("_"):
@@ -370,6 +403,8 @@ def resolve_dataset(
                     "(run 'git lfs pull' or enable 'lfs: true' in actions/checkout)"
                 )
             file_paths.append(resolved_mp)
+        for folder in {fp.parent for fp in file_paths}:
+            _refuse_lakehouse_files(raw, folder)
         if not file_paths:
             raise ParqDiffConfigError(f"Glob pattern matched zero files: {raw!r}")
         formats = {_infer_format_from_ext(fp) for fp in file_paths}
@@ -407,6 +442,60 @@ def _sql_string_list_literal(items: tuple[str, ...]) -> str:
     return "[" + ", ".join(_sql_string_literal(x) for x in items) + "]"
 
 
+def _is_row_number(index: Any) -> bool:
+    return type(index).__name__ == "RangeIndex" and index.start == 0 and index.step == 1
+
+
+def has_unlabelled_integer_index(obj: Any) -> bool:
+    """A pandas frame whose integer index has no name and is not simply 0..n.
+
+    Usually filtering or sorting left it behind, so it is not compared, but it could hold IDs.
+    """
+    index = getattr(obj, "index", None)
+    return (
+        type(obj).__module__.split(".")[0] == "pandas"
+        and index is not None
+        and not _is_row_number(index)
+        and list(index.names) == [None]
+        and index.dtype.kind in "iu"
+    )
+
+
+def _with_text_periods(df: Any) -> Any:
+    """DuckDB cannot read pandas periods and intervals, so pass them on as text."""
+    odd = {
+        name: df[name].astype(str).where(df[name].notna())
+        for name in df.columns
+        if list(df.columns).count(name) == 1
+        and str(df[name].dtype).startswith(("period", "interval"))
+    }
+    return df.assign(**odd) if odd and all(isinstance(n, str) for n in odd) else df
+
+
+def _pandas_with_index_columns(df: Any) -> Any:
+    """Turn a meaningful pandas index into columns; DuckDB would drop it without a word.
+
+    A plain 0..n row number carries no data, and neither does the unnamed integer index that
+    filtering or sorting leaves behind. Anything else (group labels, dates, a named or multi-level
+    index) is part of the data.
+    """
+    index = df.index
+    names = list(index.names)
+    if _is_row_number(index) or has_unlabelled_integer_index(df):
+        return _with_text_periods(df)
+    new_names = [
+        str(name) if name is not None else ("index" if len(names) == 1 else f"level_{i}")
+        for i, name in enumerate(names)
+    ]
+    clash = [n for n in new_names if n in set(map(str, df.columns))]
+    if clash:
+        raise ParqDiffConfigError(
+            f"The DataFrame index and a column share the name {clash[0]!r}. "
+            "Call reset_index() or rename one of them, so no data is ignored."
+        )
+    return _with_text_periods(df.reset_index(names=new_names))
+
+
 class _ArrowStreamProxy:
     """Zero-dependency Arrow C Data Interface proxy (allows cross-connection DuckDBPyRelation)."""
 
@@ -415,6 +504,130 @@ class _ArrowStreamProxy:
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         return self._obj.__arrow_c_stream__(requested_schema)
+
+
+def _csv_source_sql(ds: ResolvedDataset, options: str = "") -> str:
+    delim = "delim=e'\\t', " if ds.format == "tsv" else ""
+    return (
+        f"read_csv({_sql_string_list_literal(ds.files)}, {delim}auto_detect=true, "
+        f"union_by_name=true{options})"
+    )
+
+
+def _load_csv(con: duckdb.DuckDBPyConnection, qv: str, ds: ResolvedDataset, options: str = "") -> None:
+    """Parse the file once into a temp table (a view would parse it again for every query)."""
+    try:
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE {qv} AS SELECT * FROM {_csv_source_sql(ds, options)}"  # nosec B608
+        )
+    except duckdb.ConversionException:
+        if "sample_size" in options:
+            raise
+        # Types are guessed from the first rows. A later value did not fit, so look at all rows.
+        _load_csv(con, qv, ds, f"{options}, sample_size=-1")
+    except duckdb.Error as exc:
+        if "utf-8" in str(exc).lower() or "unicode" in str(exc).lower():
+            raise ParqDiffConfigError(
+                f"{ds.display_name!r} is not UTF-8. Convert it first, for example: "
+                f"iconv -f LATIN1 -t UTF-8 {ds.display_name} > utf8.csv"
+            ) from exc
+        raise
+
+
+_CSV_NUMBER = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"
+_CSV_INTEGER = r"^-?(0|[1-9][0-9]*)(\.0+)?$"
+_CSV_DAY = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T]00:00(:00(\.0+)?)?)?$"
+_TIMESTAMP_DIGITS = {"TIMESTAMP_S": 0, "TIMESTAMP_MS": 3, "TIMESTAMP": 6, "TIMESTAMP_NS": 9}
+
+
+def _lossless_cast_sql(col: str, target: str) -> str | None:
+    """SQL that is true when the text in `col` becomes `target` without losing anything.
+
+    The text is the truth: '01037' is not 1037, a 19-digit ID does not fit into a DOUBLE, and a
+    timestamp with an offset is not a naive one. Returns None for types that are never converted.
+    """
+    parses = f"TRY_CAST({col} AS {target}) IS NOT NULL"
+
+    def matches(pattern: str) -> str:
+        return f"regexp_matches({col}, {_sql_string_literal(pattern)})"
+
+    if target == "VARCHAR":
+        return "TRUE"
+    if target in ("DOUBLE", "FLOAT"):
+        # Whole numbers must come back digit for digit; fractions must fit the type's precision.
+        back = exact_number_text_sql(f"TRY_CAST({col} AS {target})", "float")
+        digits = f"length(ltrim(regexp_replace(regexp_extract({col}, '^[^eE]*'), '[^0-9]', '', 'g'), '0'))"
+        return (
+            f"{parses} AND {matches(_CSV_NUMBER)} AND CASE WHEN {matches(_CSV_INTEGER)} "
+            f"THEN {back} = regexp_replace(regexp_replace({col}, '\\.0+$', ''), '^-0$', '0') "
+            f"ELSE {digits} <= {17 if target == 'DOUBLE' else 9} END"
+        )
+    if target.endswith("INT") or target in ("INTEGER", "UINTEGER"):
+        return f"{parses} AND {matches(_CSV_INTEGER)}"
+    decimal = re.fullmatch(r"DECIMAL\(\d+,\s*(\d+)\)", target)
+    if decimal:
+        pattern = r"^-?(0|[1-9][0-9]*)(\.[0-9]{0,SCALE}0*)?$".replace("SCALE", decimal[1])
+        return f"{parses} AND {matches(pattern)}"
+    if target == "DATE":
+        return f"{parses} AND {matches(_CSV_DAY)}"
+    if target in _TIMESTAMP_DIGITS:
+        pattern = r"^[0-9-]{10}([ T][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{0,DIGITS}0*)?)?)?$"
+        return f"{parses} AND {matches(pattern.replace('DIGITS', str(_TIMESTAMP_DIGITS[target])))}"
+    if target == "BOOLEAN":
+        return f"lower({col}) IN ('true', 'false')"
+    return None
+
+
+def align_csv_types(
+    con: duckdb.DuckDBPyConnection,
+    view_name: str,
+    ds: ResolvedDataset,
+    csv_schema: list[tuple[str, str]],
+    typed_schema: list[tuple[str, str]],
+) -> bool:
+    """Correct the types DuckDB guessed for a CSV, by checking them against the text in the file.
+
+    - DuckDB guesses from the first rows only. A number column that contains text like '01037' or
+      '+5' further down, or integers a DOUBLE cannot hold, is read as text.
+    - CSV has no types, so where the other dataset has them (`typed_schema`) they are used, unless
+      that would lose anything. Then the guess stays, and the difference shows up as a type change.
+
+    Returns True if the table was reloaded.
+    """
+    typed = {name: dtype.strip().upper() for name, dtype in typed_schema}
+    checks: list[tuple[str, str, str]] = []  # (column, type to use if the check passes, check)
+    for name, dtype in csv_schema:
+        guess, col = dtype.strip().upper(), quote_ident(name)
+        if guess in ("DOUBLE", "BIGINT", "HUGEINT") or guess.startswith("DECIMAL"):
+            odd = f"regexp_matches({col}, '^([+]|-?0[0-9])')"
+            if guess == "DOUBLE":
+                back = exact_number_text_sql(f"TRY_CAST({col} AS DOUBLE)", "float")
+                odd += f" OR (regexp_matches({col}, '^-?[1-9][0-9]*$') AND {back} <> {col})"
+            checks.append((name, "", f"NOT ({odd})"))
+        target = typed.get(name, guess)
+        lossless = None if target == guess else _lossless_cast_sql(col, target)
+        if lossless:
+            checks.append((name, target, lossless))
+    if not checks:
+        return False
+    row = con.execute(
+        "SELECT "  # nosec B608
+        + ", ".join(
+            f"COUNT(*) FILTER (WHERE {quote_ident(n)} <> '' AND ({sql}) IS NOT TRUE)" for n, _, sql in checks
+        )
+        + f" FROM {_csv_source_sql(ds, ', all_varchar=true')}"
+    ).fetchone() or ()
+    types: dict[str, str] = {}
+    for (name, target, _), bad in zip(checks, row):
+        if target and bad == 0:
+            types[name] = target
+        elif not target and bad > 0:
+            types[name] = "VARCHAR"
+    if not types:
+        return False
+    spec = ", ".join(f"{_sql_string_literal(n)}: {_sql_string_literal(t)}" for n, t in types.items())
+    _load_csv(con, quote_ident(view_name), ds, f", types={{{spec}}}")
+    return True
 
 
 def _create_dataset_view(
@@ -432,7 +645,17 @@ def _create_dataset_view(
             getattr(mem_obj, "__arrow_c_stream__", None)
         ):
             mem_obj = _ArrowStreamProxy(mem_obj)
-        con.register(raw_alias, mem_obj)
+        elif type(mem_obj).__module__.split(".")[0] == "pandas":
+            mem_obj = _pandas_with_index_columns(mem_obj)
+        try:
+            con.register(raw_alias, mem_obj)
+        except (duckdb.Error, RuntimeError):  # older DuckDB versions raise RuntimeError
+            if type(mem_obj).__module__.split(".")[0] != "pandas":
+                raise
+            # DuckDB cannot read the text columns of a reversed pandas frame (df.iloc[::-1]), and
+            # before 1.4 it does not know the text type of pandas 3 at all.
+            text = {c: object for c in mem_obj.columns if str(mem_obj[c].dtype) == "str"}
+            con.register(raw_alias, mem_obj.copy().astype(text))
         # Materialize once into a TEMP TABLE so one-shot Arrow streams can be scanned repeatedly
         sql = f"CREATE TEMP TABLE {qv} AS SELECT * FROM {quote_ident(raw_alias)}"  # nosec B608
         con.execute(sql)
@@ -467,13 +690,11 @@ def _create_dataset_view(
             sql = f"CREATE TEMP VIEW {qv} AS SELECT * FROM read_parquet({files_lit}, union_by_name=true, hive_partitioning=false)"  # nosec B608
             con.execute(sql)
     elif ds.format == "csv":
-        sql = f"CREATE TEMP VIEW {qv} AS SELECT * FROM read_csv({files_lit}, auto_detect=true, union_by_name=true)"  # nosec B608
-        con.execute(sql)
+        _load_csv(con, qv, ds)
     elif ds.format == "tsv":
-        sql = f"CREATE TEMP VIEW {qv} AS SELECT * FROM read_csv({files_lit}, delim=e'\\t', auto_detect=true, union_by_name=true)"  # nosec B608
-        con.execute(sql)
+        _load_csv(con, qv, ds)
     elif ds.format == "json":
-        sql = f"CREATE TEMP VIEW {qv} AS SELECT * FROM read_json_auto({files_lit}, union_by_name=true)"  # nosec B608
+        sql = f"CREATE TEMP TABLE {qv} AS SELECT * FROM read_json_auto({files_lit}, union_by_name=true)"  # nosec B608
         con.execute(sql)
     elif ds.format == "duckdb":
         if ds.table_name is None:
@@ -516,7 +737,12 @@ def compute_memory_dataset_digest(
     for name, dtype in schema:
         h.update(f"{name}:{dtype};".encode("utf-8"))
     if row_count > 0 and schema:
-        cols_expr = ", ".join(quote_ident(name) for name, _ in schema)
+        # hash() gives an empty list and NULL the same value, so nested columns also hash IS NULL.
+        cols_expr = ", ".join(
+            quote_ident(name)
+            + (f", {quote_ident(name)} IS NULL" if "[" in dtype or "(" in dtype else "")
+            for name, dtype in schema
+        )
         agg_sql = (
             f"SELECT CAST(COALESCE(bit_xor(hash({cols_expr})), 0) AS VARCHAR), "  # nosec B608
             f"CAST(COALESCE(SUM(CAST(hash({cols_expr}) % 2147483647 AS HUGEINT)), 0) AS VARCHAR) "
@@ -625,6 +851,10 @@ def sandboxed_diff_session(
             con.execute("SET temp_directory = ?", [spill_dir])
             if memory_limit is not None:
                 con.execute("SET memory_limit = ?", [memory_limit])
+                if threads is None:
+                    # Every thread needs its own buffers; too many cannot fit a small limit.
+                    fits = max(1, _memory_bytes(memory_limit) // _BYTES_PER_THREAD)
+                    threads = min(os.cpu_count() or 1, fits)
             if threads is not None:
                 con.execute("SET threads = ?", [threads])
             con.execute("SET allowed_paths = ?", [allowed_files])

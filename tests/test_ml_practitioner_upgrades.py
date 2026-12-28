@@ -176,14 +176,16 @@ def test_columns_subset_no_config_unknown_ignore_and_keyless_no_bogus_key_churn(
 
 
 def test_100pct_duplicate_keys_never_marks_columns_identical_and_error_shows_samples(tmp_path: Path) -> None:
-    """100% duplicated keys mark value cols SKIPPED (not IDENTICAL); DiffViolationError shows samples."""
+    """100% duplicated keys never mark a changed column IDENTICAL; DiffViolationError shows samples."""
     p1 = tmp_path / "dup1.parquet"
     p2 = tmp_path / "dup2.parquet"
     _write_sql_parquet(p1, "SELECT 1 AS id, 10.0 AS v UNION ALL SELECT 1, 10.0")
     _write_sql_parquet(p2, "SELECT 1 AS id, 99.0 AS v UNION ALL SELECT 1, 99.0")
     rep_dup = parqdiff.compare(p1, p2, PolicyConfig(keys=("id",)))
     cols = {c["name"]: c for c in rep_dup["columns"]}
-    assert cols["v"]["status"] == "SKIPPED"
+    # No row can be joined 1:1, so the rows are compared as a whole and the change is found.
+    assert cols["v"]["status"] == "DRIFTED"
+    assert rep_dup["key_integrity"]["excluded_rows_differing"] == 2
     assert "DUPLICATE_OR_NULL_KEYS" in {v["code"] for v in rep_dup["violations"]}
 
     # Sample mismatches appear in DiffViolationError traceback message

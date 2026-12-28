@@ -88,8 +88,13 @@ def test_git_diff_never_silent_on_single_price_edit_or_column_shuffle(tmp_path: 
         ["git", "diff", "prices.parquet"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout
     assert diff_shuffle.strip() != "", "git diff was silent when entire price column was shuffled!"
-    assert "-content_digest=" in diff_shuffle
-    assert "+content_digest=" in diff_shuffle
+    # Compare the digests themselves: file_sha256 is on the same line and always differs.
+    digests = [
+        ln.split("content_digest=")[1].split(" ")[0]
+        for ln in diff_shuffle.splitlines()
+        if ln[:1] in "+-" and "content_digest=" in ln
+    ]
+    assert len(set(digests)) == 2, digests
 
     # 3. Reorder physical rows WITHOUT changing any (id, region, price) tuple -> content_digest equal, file_sha256 differs
     _write_sql(
