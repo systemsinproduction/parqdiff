@@ -218,8 +218,8 @@ def _profile_columns_batched(
             exprs.append(f"COUNT(*) FILTER (WHERE {qc} IS NULL)")
             pos += 1
 
-            # Distinct count ONLY on discrete/categorical families (never float/decimal/vector/complex!)
-            if fam in ("integer", "string", "boolean"):
+            # Distinct count on discrete/categorical AND temporal columns (for DATE/day slice attribution)
+            if fam in ("integer", "string", "boolean", "temporal"):
                 if use_approx_d:
                     exprs.append(f"APPROX_COUNT_DISTINCT({qc})")
                 else:
@@ -274,7 +274,7 @@ def _profile_columns_batched(
             prof["null_pct"] = round((null_cnt * 100.0) / total_rows, 4)
             idx += 1
 
-            if fam in ("integer", "string", "boolean"):
+            if fam in ("integer", "string", "boolean", "temporal"):
                 prof["distinct_count"] = int(row[idx]) if row[idx] is not None else None
                 idx += 1
 
@@ -575,9 +575,14 @@ def profile_dataset(
 
             row_cnt_row = con.execute('SELECT COUNT(*) FROM "_pq_base"').fetchone()
             row_cnt = int(row_cnt_row[0] or 0) if row_cnt_row else 0
+            row_digest = ""
+            try:
+                row_digest = compute_memory_dataset_digest(con, "_pq_base", schema, row_cnt)
+            except duckdb.Error:
+                row_digest = ""
             c_sha = ds.content_sha256
             if ds.format == "memory" and compute_hash:
-                c_sha = compute_memory_dataset_digest(con, "_pq_base", schema, row_cnt)
+                c_sha = row_digest
 
             profs = _profile_columns_batched(
                 con, "_pq_base", schema, row_cnt, redact=redact_samples, redact_key=redact_key
@@ -602,6 +607,7 @@ def profile_dataset(
                 "file_count": len(ds.files),
                 "total_bytes": ds.total_bytes,
                 "content_sha256": c_sha,
+                "row_content_digest": row_digest,
                 "row_count": row_cnt,
                 "column_count": len(schema),
                 "footer": footer,
@@ -1026,8 +1032,9 @@ def _execute_compare_in_session(
         )
         con.execute(c1_sql)
 
+        col_mismatch_exprs: dict[str, str] = {}
+        any_row_drift = "FALSE"
         if comparable_value_cols and matched_1to1 > 0:
-            col_mismatch_exprs: dict[str, str] = {}
             exact_exprs: list[str] = []
             col_agg_blocks: list[tuple[str, list[str]]] = []
 
@@ -1267,20 +1274,6 @@ def _execute_compare_in_session(
                             }
                         )
 
-            if drifted_rows >= 3:
-                root_cause_slices = _compute_root_cause_slices(
-                    con=con,
-                    join_on=join_on,
-                    col_mismatch_exprs=col_mismatch_exprs,
-                    any_row_drift=any_row_drift,
-                    drifted_rows=drifted_rows,
-                    matched_1to1=matched_1to1,
-                    common_cols=common_cols,
-                    col_entries=col_entries,
-                    key_set=key_set,
-                    redact=pol.redact_samples,
-                    redact_key=redact_key,
-                )
         else:
             # Never falsely claim IDENTICAL when 100% of shared keys are ambiguous duplicates!
             skipped_due_to_dups = shared_keys > 0 and matched_1to1 == 0
@@ -1300,6 +1293,27 @@ def _execute_compare_in_session(
                     entry["status"] = "TYPE_CHANGED"
                 else:
                     entry["status"] = "IDENTICAL"
+
+        if drifted_rows >= 5 or removed_keys >= 5 or added_keys >= 5:
+            root_cause_slices = _compute_root_cause_slices(
+                con=con,
+                join_on=join_on,
+                k_nonnull_b=k_nonnull_b,
+                k_nonnull_c=k_nonnull_c,
+                col_mismatch_exprs=col_mismatch_exprs,
+                any_row_drift=any_row_drift,
+                drifted_rows=drifted_rows,
+                matched_1to1=matched_1to1,
+                base_nonnull_rows=max(0, base_rows - b_null_k),
+                cand_nonnull_rows=max(0, cand_rows - c_null_k),
+                removed_keys=removed_keys,
+                added_keys=added_keys,
+                common_cols=common_cols,
+                col_entries=col_entries,
+                key_set=key_set,
+                redact=pol.redact_samples,
+                redact_key=redact_key,
+            )
     else:
         # Keyless multiset comparison across all comparable common columns (fail-closed!)
         only_in_base = 0
@@ -1428,6 +1442,16 @@ def _execute_compare_in_session(
             "sample_added_keys": [],
             "sample_removed_keys": [],
         }
+        if abs(base_rows - cand_rows) >= 5:
+            root_cause_slices = _compute_keyless_row_churn_slices(
+                con=con,
+                base_rows=base_rows,
+                cand_rows=cand_rows,
+                common_cols=common_cols,
+                col_entries=col_entries,
+                redact=pol.redact_samples,
+                redact_key=redact_key,
+            )
 
     ordered_cols = [col_entries[c] for c in all_col_names]
     cols_identical = sum(1 for c in ordered_cols if c["status"] in ("IDENTICAL", "KEY"))
@@ -1551,51 +1575,177 @@ def _within_tol(a: float | None, b: float | None, atol: float, rtol: float) -> b
     return abs(a - b) <= (atol + rtol * abs(a))
 
 
+def _log_comb(n: int, k: int) -> float:
+    if k < 0 or k > n:
+        return -math.inf
+    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+def _hypergeom_sf(k: int, pop_n: int, total_pos: int, sample_n: int) -> float:
+    """Exact one-sided Fisher/Hypergeometric upper-tail p-value P(X >= k) using stdlib math.lgamma."""
+    if k <= 0:
+        return 1.0
+    hi = min(total_pos, sample_n)
+    if k > hi or pop_n <= 0 or total_pos <= 0 or sample_n <= 0:
+        return 0.0
+    log_denom = _log_comb(pop_n, sample_n)
+    terms = [
+        _log_comb(total_pos, x) + _log_comb(pop_n - total_pos, sample_n - x) - log_denom
+        for x in range(k, hi + 1)
+    ]
+    max_t = max(terms)
+    if max_t < -740.0:
+        return 0.0
+    return min(1.0, math.exp(max_t) * sum(math.exp(t - max_t) for t in terms))
+
+
+def _select_slice_dimensions(
+    common_cols: list[str],
+    col_entries: dict[str, dict[str, Any]],
+    key_set: set[str],
+) -> tuple[list[str], dict[str, int]]:
+    """Select candidate dimension columns (DATE, low-card TIMESTAMP, strings, bools, low-card ints)."""
+    dim_scored: list[tuple[int, int, int, str]] = []
+    dim_buckets_map: dict[str, int] = {}
+    for col in common_cols:
+        if col_entries[col]["status"] == "IGNORED":
+            continue
+        if len(key_set) == 1 and col in key_set:
+            continue
+        b_prof = col_entries[col].get("baseline_profile") or {}
+        c_prof = col_entries[col].get("candidate_profile") or {}
+        fam = b_prof.get("family")
+        raw_t = str(b_prof.get("type") or "").strip().upper()
+        b_dcnt = b_prof.get("distinct_count")
+        c_dcnt = c_prof.get("distinct_count")
+        if b_dcnt is None and c_dcnt is None:
+            continue
+        dcnt = max(int(b_dcnt or 0), int(c_dcnt or 0))
+        is_temporal_dim = fam == "temporal" and (raw_t == "DATE" or "TIMESTAMP" in raw_t)
+        if is_temporal_dim and (2 <= dcnt <= 400):
+            fam_rank = 0
+        elif fam == "string" and (2 <= dcnt <= 100):
+            fam_rank = 1
+        elif fam == "boolean" and (2 <= dcnt <= 100):
+            fam_rank = 2
+        elif fam == "integer" and (2 <= dcnt <= 100):
+            fam_rank = 3
+        else:
+            continue
+        self_drifted = 1 if (col_entries[col].get("mismatched_rows") or 0) > 0 else 0
+        dim_scored.append((self_drifted, fam_rank, dcnt, col))
+        dim_buckets_map[col] = dcnt
+    dim_scored.sort()
+    dim_cols = [c for _, _, _, c in dim_scored[:20]]
+    return dim_cols, dim_buckets_map
+
+
 def _compute_root_cause_slices(
     *,
     con: duckdb.DuckDBPyConnection,
     join_on: str,
+    k_nonnull_b: str,
+    k_nonnull_c: str,
     col_mismatch_exprs: dict[str, str],
     any_row_drift: str,
     drifted_rows: int,
     matched_1to1: int,
+    base_nonnull_rows: int,
+    cand_nonnull_rows: int,
+    removed_keys: int,
+    added_keys: int,
     common_cols: list[str],
     col_entries: dict[str, dict[str, Any]],
     key_set: set[str],
     redact: bool,
     redact_key: bytes,
 ) -> list[dict[str, Any]]:
-    # Sort targets by mismatched_rows DESC so major regressions are never starved by tiny 3-row drift
-    targets: list[tuple[str | None, str, int]] = []
-    for tcol, texpr in col_mismatch_exprs.items():
-        mcnt = int(col_entries[tcol].get("mismatched_rows") or 0)
-        if 3 <= mcnt < int(matched_1to1 * 0.88):
-            targets.append((tcol, texpr, mcnt))
-    targets.sort(key=lambda t: (-t[2], t[0] or ""))
-    if not targets and 3 <= drifted_rows < int(matched_1to1 * 0.88):
-        targets.append((None, any_row_drift, drifted_rows))
-    if not targets:
-        return []
-
-    # Prioritize & cap dimension columns (top 15: non-drifted strings/booleans before integers)
-    dim_scored: list[tuple[int, int, int, str]] = []
-    for col in common_cols:
-        if col in key_set or col_entries[col]["status"] == "IGNORED":
-            continue
-        b_prof = col_entries[col].get("baseline_profile") or {}
-        fam = b_prof.get("family")
-        dcnt = b_prof.get("distinct_count")
-        if fam in ("string", "boolean", "integer") and dcnt is not None and (2 <= dcnt <= 100):
-            self_drifted = 1 if (col_entries[col].get("mismatched_rows") or 0) > 0 else 0
-            fam_rank = 0 if fam == "string" else (1 if fam == "boolean" else 2)
-            dim_scored.append((self_drifted, fam_rank, int(dcnt), col))
-    dim_scored.sort()
-    dim_cols = [c for _, _, _, c in dim_scored[:15]]
+    dim_cols, dim_buckets_map = _select_slice_dimensions(common_cols, col_entries, key_set)
     if not dim_cols:
         return []
 
+    # 2. Value-drift targets (sorted by mismatched_rows DESC)
+    val_targets: list[tuple[str | None, str, int]] = []
+    if matched_1to1 > 0 and drifted_rows >= 5:
+        for tcol, texpr in col_mismatch_exprs.items():
+            mcnt = int(col_entries[tcol].get("mismatched_rows") or 0)
+            if 5 <= mcnt < int(matched_1to1 * 0.88):
+                val_targets.append((tcol, texpr, mcnt))
+        val_targets.sort(key=lambda t: (-t[2], t[0] or ""))
+        if not val_targets and 5 <= drifted_rows < int(matched_1to1 * 0.88):
+            val_targets.append((None, any_row_drift, drifted_rows))
+    val_targets = val_targets[:6]
+
+    # 3. Missing/removed-row & added-row targets (catches "dropped all rows for APAC or 2026-12-15")
+    check_removed = (
+        removed_keys >= 5 and base_nonnull_rows > 0 and removed_keys < int(base_nonnull_rows * 0.92)
+    )
+    check_added = (
+        added_keys >= 5 and cand_nonnull_rows > 0 and added_keys < int(cand_nonnull_rows * 0.92)
+    )
+
+    num_targets = len(val_targets) + (1 if check_removed else 0) + (1 if check_added else 0)
+    if num_targets == 0:
+        return []
+
+    # Bonferroni multiple-testing factor M across every (target, dim_col, bucket) tested
+    total_buckets_tested = max(1, sum(dim_buckets_map[c] for c in dim_cols) * num_targets)
+
     candidates: list[dict[str, Any]] = []
-    for target_col, target_expr, target_total_drift in targets[:6]:
+
+    def _eval_slice_rows(
+        rows: list[tuple[Any, Any, Any]],
+        *,
+        dim_col: str,
+        target_col: str | None,
+        kind: str,
+        target_total: int,
+        pop_total: int,
+    ) -> None:
+        if target_total <= 0 or pop_total <= 0:
+            return
+        dim_self_drifted = (
+            kind == "value_drift" and (col_entries[dim_col].get("mismatched_rows") or 0) > 0
+        )
+        for sval, d_cnt_raw, tot_cnt_raw in rows:
+            d_cnt = int(d_cnt_raw)
+            tot_cnt = int(tot_cnt_raw)
+            if d_cnt < 5 or tot_cnt <= 0:
+                continue
+            coverage = d_cnt / target_total
+            pop_share = tot_cnt / pop_total
+            if coverage < 0.30 or pop_share >= 0.92:
+                continue
+            lift = coverage / pop_share
+            if lift < 1.5:
+                continue
+            p_raw = _hypergeom_sf(d_cnt, pop_total, target_total, tot_cnt)
+            p_adj = min(1.0, p_raw * total_buckets_tested)
+            # Strict Bonferroni-corrected Fisher exact gate eliminates random-noise hallucinations!
+            if p_adj >= 0.001:
+                continue
+            score = coverage * math.log2(max(lift, 1.01)) * (0.7 if dim_self_drifted else 1.0)
+            candidates.append(
+                {
+                    "kind": kind,
+                    "column": dim_col,
+                    "value": _format_cell_val(sval, redact=redact, redact_key=redact_key),
+                    "target_column": target_col,
+                    "target_drifted_rows": target_total,
+                    "drifted_rows_in_slice": d_cnt,
+                    "total_rows_in_slice": tot_cnt,
+                    "slice_drift_rate_pct": round((d_cnt * 100.0) / tot_cnt, 2),
+                    "share_of_all_drift_pct": round(coverage * 100.0, 2),
+                    "population_share_pct": round(pop_share * 100.0, 2),
+                    "lift": round(lift, 2),
+                    "p_value": _clean_float(p_raw),
+                    "p_value_adj": _clean_float(p_adj),
+                    "_score": score,
+                }
+            )
+
+    # A. Value-drift slices on matched 1:1 rows
+    for target_col, target_expr, target_total_drift in val_targets:
         for dim_col in dim_cols:
             if dim_col == target_col:
                 continue
@@ -1605,46 +1755,186 @@ def _compute_root_cause_slices(
                 f"COUNT(*) FILTER (WHERE {target_expr}) AS d_cnt, "
                 f"COUNT(*) AS tot_cnt "
                 f'FROM "_pq_b_1to1" b INNER JOIN "_pq_c_1to1" c ON {join_on} '
-                f"GROUP BY 1 HAVING COUNT(*) FILTER (WHERE {target_expr}) >= 3 "
+                f"GROUP BY 1 HAVING COUNT(*) FILTER (WHERE {target_expr}) >= 5 "
                 f"ORDER BY d_cnt DESC, tot_cnt ASC LIMIT 2"
             )
-            rows = con.execute(slice_sql).fetchall()
-            for sval, d_cnt_raw, tot_cnt_raw in rows:
-                d_cnt = int(d_cnt_raw)
-                tot_cnt = int(tot_cnt_raw)
-                coverage = d_cnt / target_total_drift
-                pop_share = tot_cnt / matched_1to1
-                if pop_share <= 0 or coverage < 0.30 or pop_share >= 0.92:
-                    continue
-                lift = coverage / pop_share
-                if lift < 1.5:
-                    continue
-                dim_self_drifted = (col_entries[dim_col].get("mismatched_rows") or 0) > 0
-                score = coverage * math.log2(max(lift, 1.01)) * (0.7 if dim_self_drifted else 1.0)
-                candidates.append(
-                    {
-                        "column": dim_col,
-                        "value": _format_cell_val(sval, redact=redact, redact_key=redact_key),
-                        "target_column": target_col,
-                        "target_drifted_rows": target_total_drift,
-                        "drifted_rows_in_slice": d_cnt,
-                        "total_rows_in_slice": tot_cnt,
-                        "slice_drift_rate_pct": round((d_cnt * 100.0) / tot_cnt, 2),
-                        "share_of_all_drift_pct": round(coverage * 100.0, 2),
-                        "population_share_pct": round(pop_share * 100.0, 2),
-                        "lift": round(lift, 2),
-                        "_score": score,
-                    }
+            _eval_slice_rows(
+                con.execute(slice_sql).fetchall(),
+                dim_col=dim_col,
+                target_col=target_col,
+                kind="value_drift",
+                target_total=target_total_drift,
+                pop_total=matched_1to1,
+            )
+
+    # B. Removed-row slices (non-null baseline keys missing from candidate)
+    if check_removed:
+        rem_tot_sql = (
+            f'SELECT COUNT(*) FROM "_pq_base" b '  # nosec B608
+            f'LEFT JOIN "_pq_c_kcnt" c ON {join_on} '
+            f"WHERE ({k_nonnull_b}) AND c._kcnt IS NULL"
+        )
+        rem_rows_total = int((con.execute(rem_tot_sql).fetchone() or (0,))[0])
+        if 5 <= rem_rows_total < int(base_nonnull_rows * 0.92):
+            for dim_col in dim_cols:
+                qc = quote_ident(dim_col)
+                rem_sql = (
+                    f"SELECT COALESCE(CAST(b.{qc} AS VARCHAR), '<NULL>') AS sval, "  # nosec B608
+                    f"COUNT(*) FILTER (WHERE c._kcnt IS NULL) AS d_cnt, "
+                    f"COUNT(*) AS tot_cnt "
+                    f'FROM "_pq_base" b LEFT JOIN "_pq_c_kcnt" c ON {join_on} '
+                    f"WHERE ({k_nonnull_b}) "
+                    f"GROUP BY 1 HAVING COUNT(*) FILTER (WHERE c._kcnt IS NULL) >= 5 "
+                    f"ORDER BY d_cnt DESC, tot_cnt ASC LIMIT 2"
+                )
+                _eval_slice_rows(
+                    con.execute(rem_sql).fetchall(),
+                    dim_col=dim_col,
+                    target_col="removed rows",
+                    kind="removed_rows",
+                    target_total=rem_rows_total,
+                    pop_total=base_nonnull_rows,
                 )
 
-    candidates.sort(key=lambda x: (-x["_score"], -x["share_of_all_drift_pct"], x["column"]))
+    # C. Added-row slices (non-null candidate keys absent from baseline)
+    if check_added:
+        add_tot_sql = (
+            f'SELECT COUNT(*) FROM "_pq_cand" c '  # nosec B608
+            f'LEFT JOIN "_pq_b_kcnt" b ON {join_on} '
+            f"WHERE ({k_nonnull_c}) AND b._kcnt IS NULL"
+        )
+        add_rows_total = int((con.execute(add_tot_sql).fetchone() or (0,))[0])
+        if 5 <= add_rows_total < int(cand_nonnull_rows * 0.92):
+            for dim_col in dim_cols:
+                qc = quote_ident(dim_col)
+                add_sql = (
+                    f"SELECT COALESCE(CAST(c.{qc} AS VARCHAR), '<NULL>') AS sval, "  # nosec B608
+                    f"COUNT(*) FILTER (WHERE b._kcnt IS NULL) AS d_cnt, "
+                    f"COUNT(*) AS tot_cnt "
+                    f'FROM "_pq_cand" c LEFT JOIN "_pq_b_kcnt" b ON {join_on} '
+                    f"WHERE ({k_nonnull_c}) "
+                    f"GROUP BY 1 HAVING COUNT(*) FILTER (WHERE b._kcnt IS NULL) >= 5 "
+                    f"ORDER BY d_cnt DESC, tot_cnt ASC LIMIT 2"
+                )
+                _eval_slice_rows(
+                    con.execute(add_sql).fetchall(),
+                    dim_col=dim_col,
+                    target_col="added rows",
+                    kind="added_rows",
+                    target_total=add_rows_total,
+                    pop_total=cand_nonnull_rows,
+                )
+
+    candidates.sort(
+        key=lambda x: (-x["_score"], x["p_value_adj"], -x["share_of_all_drift_pct"], x["column"])
+    )
     out: list[dict[str, Any]] = []
-    seen_pairs: set[tuple[str, str | None]] = set()
+    seen_pairs: set[tuple[str, str | None, str]] = set()
     for item in candidates:
-        pair = (item["column"], item["target_column"])
+        pair = (item["column"], item["target_column"], item["kind"])
         if pair in seen_pairs:
             continue
         seen_pairs.add(pair)
+        out.append({k: v for k, v in item.items() if k != "_score"})
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _compute_keyless_row_churn_slices(
+    *,
+    con: duckdb.DuckDBPyConnection,
+    base_rows: int,
+    cand_rows: int,
+    common_cols: list[str],
+    col_entries: dict[str, dict[str, Any]],
+    redact: bool,
+    redact_key: bytes,
+) -> list[dict[str, Any]]:
+    """Attribute net dropped or added rows in keyless mode using exact Fisher/Hypergeometric test."""
+    dim_cols, dim_buckets_map = _select_slice_dimensions(common_cols, col_entries, set())
+    if not dim_cols:
+        return []
+    is_removed = base_rows > cand_rows
+    net_delta = abs(base_rows - cand_rows)
+    pop_total = base_rows if is_removed else cand_rows
+    if net_delta < 5 or pop_total <= 0 or net_delta >= int(pop_total * 0.92):
+        return []
+
+    total_buckets_tested = max(1, sum(dim_buckets_map[c] for c in dim_cols))
+    kind = "removed_rows" if is_removed else "added_rows"
+    target_label = "removed rows" if is_removed else "added rows"
+    candidates: list[dict[str, Any]] = []
+
+    for dim_col in dim_cols:
+        qc = quote_ident(dim_col)
+        delta_sql = (
+            f"WITH b AS (SELECT COALESCE(CAST({qc} AS VARCHAR), '<NULL>') AS sval, COUNT(*) AS cnt "  # nosec B608
+            f'FROM "_pq_base" GROUP BY 1), '
+            f"c AS (SELECT COALESCE(CAST({qc} AS VARCHAR), '<NULL>') AS sval, COUNT(*) AS cnt "
+            f'FROM "_pq_cand" GROUP BY 1) '
+            f"SELECT COALESCE(b.sval, c.sval) AS sval, "
+            f"COALESCE(b.cnt, 0) AS b_cnt, COALESCE(c.cnt, 0) AS c_cnt "
+            f"FROM b FULL OUTER JOIN c ON b.sval = c.sval"
+        )
+        rows = con.execute(delta_sql).fetchall()
+        if is_removed:
+            total_lost = sum(max(0, int(r[1]) - int(r[2])) for r in rows)
+            if total_lost < 5 or total_lost >= int(base_rows * 0.92):
+                continue
+            scored = [(r[0], max(0, int(r[1]) - int(r[2])), int(r[1])) for r in rows]
+            target_total = total_lost
+        else:
+            total_gained = sum(max(0, int(r[2]) - int(r[1])) for r in rows)
+            if total_gained < 5 or total_gained >= int(cand_rows * 0.92):
+                continue
+            scored = [(r[0], max(0, int(r[2]) - int(r[1])), int(r[2])) for r in rows]
+            target_total = total_gained
+
+        scored.sort(key=lambda t: (-t[1], t[2]))
+        for sval, d_cnt, tot_cnt in scored[:2]:
+            if d_cnt < 5 or tot_cnt <= 0:
+                continue
+            coverage = d_cnt / target_total
+            pop_share = tot_cnt / pop_total
+            if coverage < 0.30 or pop_share >= 0.92:
+                continue
+            lift = coverage / pop_share
+            if lift < 1.5:
+                continue
+            p_raw = _hypergeom_sf(d_cnt, pop_total, target_total, tot_cnt)
+            p_adj = min(1.0, p_raw * total_buckets_tested)
+            if p_adj >= 0.001:
+                continue
+            score = coverage * math.log2(max(lift, 1.01))
+            candidates.append(
+                {
+                    "kind": kind,
+                    "column": dim_col,
+                    "value": _format_cell_val(sval, redact=redact, redact_key=redact_key),
+                    "target_column": target_label,
+                    "target_drifted_rows": target_total,
+                    "drifted_rows_in_slice": d_cnt,
+                    "total_rows_in_slice": tot_cnt,
+                    "slice_drift_rate_pct": round((d_cnt * 100.0) / tot_cnt, 2),
+                    "share_of_all_drift_pct": round(coverage * 100.0, 2),
+                    "population_share_pct": round(pop_share * 100.0, 2),
+                    "lift": round(lift, 2),
+                    "p_value": _clean_float(p_raw),
+                    "p_value_adj": _clean_float(p_adj),
+                    "_score": score,
+                }
+            )
+
+    candidates.sort(
+        key=lambda x: (-x["_score"], x["p_value_adj"], -x["share_of_all_drift_pct"], x["column"])
+    )
+    out: list[dict[str, Any]] = []
+    seen_cols: set[str] = set()
+    for item in candidates:
+        if item["column"] in seen_cols:
+            continue
+        seen_cols.add(item["column"])
         out.append({k: v for k, v in item.items() if k != "_score"})
         if len(out) >= 3:
             break
@@ -1697,15 +1987,35 @@ def _evaluate_policy_gates(
             warnings.append({"code": "SCHEMA_COLUMN_ADDED", "message": msg})
 
     if columns_type_changed:
-        desc = ", ".join(
-            f"{t['column']} ({t['baseline_type']} -> {t['candidate_type']})"
-            for t in columns_type_changed[:6]
-        )
-        msg = f"{len(columns_type_changed)} column type change(s): {desc}"
-        if pol.deny_type_change:
-            violations.append({"code": "SCHEMA_TYPE_CHANGED", "message": msg})
-        else:
-            warnings.append({"code": "SCHEMA_TYPE_CHANGED", "message": msg})
+        incompat_kinds = frozenset({"incompatible_type_changed", "timezone_changed"})
+        incompat = [t for t in columns_type_changed if t["kind"] in incompat_kinds]
+        compat = [t for t in columns_type_changed if t["kind"] not in incompat_kinds]
+
+        # Incompatible type changes skip value comparison -> ALWAYS fail closed even under --allow-type-change!
+        if incompat:
+            desc_in = ", ".join(
+                f"{t['column']} ({t['baseline_type']} -> {t['candidate_type']})"
+                for t in incompat[:6]
+            )
+            violations.append(
+                {
+                    "code": "SCHEMA_INCOMPATIBLE_TYPE_CHANGED",
+                    "message": (
+                        f"{len(incompat)} incompatible column type change(s) (values uncomparable; "
+                        f"not waived by --allow-type-change): {desc_in}"
+                    ),
+                }
+            )
+        if compat:
+            desc_ok = ", ".join(
+                f"{t['column']} ({t['baseline_type']} -> {t['candidate_type']})"
+                for t in compat[:6]
+            )
+            msg = f"{len(compat)} compatible column type change(s): {desc_ok}"
+            if pol.deny_type_change:
+                violations.append({"code": "SCHEMA_TYPE_CHANGED", "message": msg})
+            else:
+                warnings.append({"code": "SCHEMA_TYPE_CHANGED", "message": msg})
 
     if geoparquet_diff and geoparquet_diff.get("crs_changed"):
         b_crs = (geoparquet_diff.get("baseline") or {}).get("crs")

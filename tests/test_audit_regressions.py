@@ -376,6 +376,7 @@ def test_p1_7_temporal_uuid_and_incompatible_key_types_do_not_crash(tmp_path: Pa
     rep = parqdiff.compare(p1, p2, PolicyConfig(keys=("id",)))
     assert rep["verdict"] == "DRIFT_DETECTED"
     codes = {v["code"] for v in rep["violations"]}
+    assert "SCHEMA_INCOMPATIBLE_TYPE_CHANGED" in codes
     assert "SCHEMA_TYPE_CHANGED" in codes
 
 

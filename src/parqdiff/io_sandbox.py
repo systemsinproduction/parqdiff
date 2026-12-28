@@ -510,16 +510,16 @@ def _create_dataset_view(
 def compute_memory_dataset_digest(
     con: duckdb.DuckDBPyConnection, view_name: str, schema: list[tuple[str, str]], row_count: int
 ) -> str:
-    """Compute an order-independent deterministic SHA-256 fingerprint for an in-memory DataFrame."""
+    """Compute an order-independent deterministic SHA-256 fingerprint for any view/DataFrame."""
     h = hashlib.sha256()
-    h.update(f"memory-v1|rows={row_count}|".encode("utf-8"))
+    h.update(f"dataset-v1|rows={row_count}|".encode("utf-8"))
     for name, dtype in schema:
         h.update(f"{name}:{dtype};".encode("utf-8"))
     if row_count > 0 and schema:
         cols_expr = ", ".join(quote_ident(name) for name, _ in schema)
         agg_sql = (
             f"SELECT CAST(COALESCE(bit_xor(hash({cols_expr})), 0) AS VARCHAR), "  # nosec B608
-            f"CAST(COALESCE(SUM(hash({cols_expr}) % 2147483647), 0) AS VARCHAR) "
+            f"CAST(COALESCE(SUM(CAST(hash({cols_expr}) % 2147483647 AS HUGEINT)), 0) AS VARCHAR) "
             f"FROM {quote_ident(view_name)}"
         )
         r = con.execute(agg_sql).fetchone()

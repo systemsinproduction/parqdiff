@@ -191,14 +191,16 @@ def render_terminal(report: dict[str, Any]) -> str:
         lines.append("")
         lines.append("Root-Cause Slice Attribution:")
         for sl in report["root_cause_slices"]:
+            kind = sl.get("kind", "value_drift")
             tgt = _clean_text(sl.get("target_column") or "dataset")
+            tgt_phrase = tgt if kind in ("removed_rows", "added_rows") else f"{tgt} drift"
             denom = sl.get("target_drifted_rows") or s["drifted_rows"]
             sval_clean = _clean_text(sl["value"])
             lines.append(
                 f"  -> {_clean_text(sl['column'])} = {sval_clean!r} explains "
-                f"{sl['share_of_all_drift_pct']:.1f}% of {tgt} drift "
+                f"{sl['share_of_all_drift_pct']:.1f}% of {tgt_phrase} "
                 f"({sl['drifted_rows_in_slice']:,}/{denom:,} rows, "
-                f"{sl['lift']:.2f}x lift; slice drift rate {sl['slice_drift_rate_pct']:.1f}%)"
+                f"{sl['lift']:.2f}x lift; slice rate {sl['slice_drift_rate_pct']:.1f}%)"
             )
 
     interesting = [
@@ -290,11 +292,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     if report["root_cause_slices"]:
         out.append("### Root-Cause Slice Attribution")
         for sl in report["root_cause_slices"]:
+            kind = sl.get("kind", "value_drift")
             tgt = _md_code(sl["target_column"]) if sl.get("target_column") else "dataset"
+            tgt_phrase = _md_cell(sl["target_column"]) if kind in ("removed_rows", "added_rows") else f"{tgt} drift"
             denom = sl.get("target_drifted_rows") or s["drifted_rows"]
             out.append(
                 f"- {_md_code(sl['column'])} = {_md_code(sl['value'])} explains "
-                f"**{sl['share_of_all_drift_pct']:.1f}%** of {tgt} drift "
+                f"**{sl['share_of_all_drift_pct']:.1f}%** of {tgt_phrase} "
                 f"(`{sl['drifted_rows_in_slice']:,} / {denom:,}`, **{sl['lift']:.2f}× lift**)"
             )
         out.append("")
@@ -364,6 +368,13 @@ def render_profile_textconv(profile: dict[str, Any]) -> str:
         f"parqdiff-textconv v1 | format={_clean_text(profile['format'])}",
         f"rows={profile['row_count']:,} | columns={profile['column_count']}",
     ]
+    digest_parts: list[str] = []
+    if profile.get("row_content_digest"):
+        digest_parts.append(f"content_digest={_clean_text(profile['row_content_digest'])[:16]}")
+    if profile.get("content_sha256"):
+        digest_parts.append(f"file_sha256={_clean_text(profile['content_sha256'])[:16]}")
+    if digest_parts:
+        lines.append(" | ".join(digest_parts))
     footer = profile.get("footer") or {}
     if footer.get("fast_footer_only"):
         lines.append(
@@ -947,9 +958,10 @@ def render_html(report: dict[str, Any]) -> str:
     R.root_cause_slices.forEach(sl => {{
       const card = el('div', 'slice-row');
       const top = el('div', 'slice-top');
+      const slNoun = (sl.kind === 'removed_rows' || sl.kind === 'added_rows') ? (sl.target_column || 'rows') : 'drift';
       top.append(
         el('strong', '', sl.column + ' = "' + sl.value + '"' + (sl.target_column ? '  →  ' + sl.target_column : '')),
-        el('span', '', sl.share_of_all_drift_pct.toFixed(1) + '% of drift (' + sl.lift.toFixed(2) + '× lift)')
+        el('span', '', sl.share_of_all_drift_pct.toFixed(1) + '% of ' + slNoun + ' (' + sl.lift.toFixed(2) + '× lift)')
       );
       const tr = el('div', 'bar-track');
       const fl = el('div', 'bar-fill');
@@ -1017,11 +1029,18 @@ def render_html(report: dict[str, Any]) -> str:
     }}
 
     R.columns.forEach(c => {{
-      if (c.status === 'IGNORED' || c.is_key) return;
+      if (c.status === 'IGNORED') return;
+      const isIncompatType = c.type_change_kind === 'incompatible_type_changed' || c.type_change_kind === 'timezone_changed';
+      if (c.is_key) {{
+        if (isIncompatType) colBlockers.push(c.name + ' (incompatible type)');
+        else if (c.type_change_kind && P.deny_type_change) colBlockers.push(c.name + ' (type)');
+        return;
+      }}
       const reasons = [];
       if (c.status === 'REMOVED' && P.deny_schema_remove) reasons.push('removed');
       if (c.status === 'ADDED' && P.deny_schema_add) reasons.push('added');
-      if ((c.status === 'TYPE_CHANGED' || c.type_change_kind) && P.deny_type_change) reasons.push('type');
+      if (isIncompatType) reasons.push('incompatible type');
+      else if ((c.status === 'TYPE_CHANGED' || c.type_change_kind) && P.deny_type_change) reasons.push('type');
       if (c.unit_flip && P.deny_unit_flip) reasons.push('unit flip');
       if (P.deny_nan_inf && (c.nan_inf_delta || 0) > 0) reasons.push('NaN/Inf injected');
       if (c.null_delta_pp !== null && c.null_delta_pp !== undefined && c.null_delta_pp > simNull) reasons.push('null Δ');

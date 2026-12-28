@@ -52,7 +52,7 @@ def test_demo_detects_all_five_silent_pipeline_bugs(tmp_path: Path) -> None:
 
     codes = {v["code"] for v in report["violations"]}
     assert "SCHEMA_COLUMN_REMOVED" in codes
-    assert "SCHEMA_TYPE_CHANGED" in codes
+    assert "SCHEMA_INCOMPATIBLE_TYPE_CHANGED" in codes
     assert "DUPLICATE_OR_NULL_KEYS" in codes
     assert "NULL_RATE_SPIKE" in codes
     assert "UNIT_SCALE_FLIP" in codes

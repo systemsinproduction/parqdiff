@@ -26,7 +26,7 @@
 | **Float tolerances + 64/128-bit exact ints** | No | Manual per-check | Yes (`--abs-tol`, `--rel-tol`) | Profile diff | Manual SQL | **Yes (`--atol`/`--rtol` + exact `INT64`/`INT128`)** |
 | **ML `FLOAT[N]` / `DOUBLE[]` embedding tolerance** | No | Manual numpy | No | No | Manual lambda | **Yes (elementwise `L∞` + NaN/Inf gate)** |
 | **Catches `LEFT JOIN` fan-out & `1000×` unit flips** | No | No | Row counts only | Manual check | Manual SQL | **Yes (automatic + sparse `p95/stddev` fallback)** |
-| **Root-cause slice attribution (coverage & lift)** | No | No | No | No | Manual SQL | **Yes (automatic per drifted column)** |
+| **Root-cause slice attribution (Fisher exact + lift)** | No | No | No | No | Manual SQL | **Yes (`DATE`, categories & dropped/added rows; Bonferroni `p < 0.001`)** |
 | **GeoParquet CRS drift + Hive/Delta safety** | No | No | No | No | Manual | **Yes (CRS gate + Delta/Iceberg fail-closed)** |
 | **Zero-egress interactive HTML What-If report** | No | No | Text / JSON | Local server | No | **Yes (single static HTML, exact slider buckets)** |
 | **`pytest` plugin + Jupyter `%parqdiff` + GH Action** | No | Manual | Python + CLI | dbt CI | Manual | **Yes (auto-registered `pytest11` + DataFrames)** |
@@ -76,7 +76,7 @@ parqdiff install-git
 git diff data/features.parquet
 ```
 
-Configures a repo-local Git `textconv` driver (`.git/info/attributes` + `.git/config`, or `--gitattributes` for team-shared setup) so `git diff`, `git log -p`, and `git show` render schema, row-count, null-rate, and quantile diffs cleanly. Handles Git LFS pointer stubs gracefully and switches automatically to zero-scan footer mode on `>100 MiB` Parquet files.
+Configures a repo-local Git `textconv` driver (`.git/info/attributes` + `.git/config`, or `--gitattributes` for team-shared setup) so `git diff`, `git log -p`, and `git show` render schema, row-count, order-independent `content_digest`, `file_sha256`, null-rate, and quantile diffs cleanly (never silent on single-row edits or column shuffles). Handles Git LFS pointer stubs gracefully and switches automatically to zero-scan footer mode on `>100 MiB` Parquet files.
 
 ![git diff on binary Parquet via parqdiff install-git](docs/assets/parqdiff-gitdiff.png)
 

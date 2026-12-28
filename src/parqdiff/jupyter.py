@@ -28,15 +28,21 @@ def _render_notebook_card(report: dict[str, Any]) -> str:
     slice_html = ""
     if report.get("root_cause_slices"):
         sl = report["root_cause_slices"][0]
-        tgt_col = (
-            f" on <code>{html.escape(str(sl['target_column']))}</code>"
-            if sl.get("target_column")
-            else ""
-        )
+        kind = sl.get("kind", "value_drift")
+        if kind in ("removed_rows", "added_rows"):
+            tgt_label = f" ({html.escape(str(sl.get('target_column') or kind))})"
+            noun = html.escape(str(sl.get("target_column") or kind))
+        else:
+            tgt_label = (
+                f" on <code>{html.escape(str(sl['target_column']))}</code>"
+                if sl.get("target_column")
+                else ""
+            )
+            noun = "drifted rows"
         slice_html = (
             f'<div style="margin-top:8px;padding:7px 10px;background:#fffcf0;border:1px solid #dad8ce;border-radius:4px;font-size:12.5px;">'
-            f"<strong>Root-cause slice{tgt_col}:</strong> <code>{html.escape(str(sl['column']))} = {html.escape(repr(sl['value']))}</code> "
-            f"explains <strong>{sl['share_of_all_drift_pct']:.1f}%</strong> of drifted rows ({sl['lift']:.2f}&times; lift)"
+            f"<strong>Root-cause slice{tgt_label}:</strong> <code>{html.escape(str(sl['column']))} = {html.escape(repr(sl['value']))}</code> "
+            f"explains <strong>{sl['share_of_all_drift_pct']:.1f}%</strong> of {noun} ({sl['lift']:.2f}&times; lift)"
             f"</div>"
         )
 

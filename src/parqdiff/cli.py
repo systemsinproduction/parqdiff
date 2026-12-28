@@ -136,7 +136,7 @@ def add_compare_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--allow-type-change",
         action="store_true",
-        help="Allow compatible column type changes without failing the schema gate",
+        help="Allow compatible column type changes (e.g. INT32->INT64); incompatible changes still fail closed",
     )
     p.add_argument(
         "--allow-duplicate-keys",
@@ -299,7 +299,7 @@ def _cmd_profile(ns: argparse.Namespace) -> int:
 
 
 def _cmd_textconv(ns: argparse.Namespace) -> int:
-    prof = profile_dataset(ns.dataset, redact_samples=False, compute_hash=False, fast=True)
+    prof = profile_dataset(ns.dataset, redact_samples=False, compute_hash=True, fast=True)
     sys.stdout.write(render_profile_textconv(prof))
     return 0
 

@@ -73,7 +73,7 @@ inputs:
     required: false
     default: 'true'
   allow-type-change:
-    description: 'Allow compatible column type changes without failing the schema gate'
+    description: 'Allow compatible column type changes (e.g. INT32->INT64); incompatible swaps still fail closed'
     required: false
     default: 'false'
   allow-duplicate-keys:
