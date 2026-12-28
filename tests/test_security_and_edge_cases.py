@@ -77,10 +77,11 @@ def test_nan_and_infinity_floats_serialize_cleanly_with_allow_nan_false(tmp_path
 
 
 def test_sql_injection_filenames_and_xss_markdown_column_names_neutralized(tmp_path: Path) -> None:
-    sub = tmp_path / "weird'dir\"name;DROP"
+    # Double quotes are illegal in Windows NTFS paths; test single quotes + semicolons + SQL comments everywhere.
+    sub = tmp_path / ("weird'dir;DROP" if os.name == "nt" else "weird'dir\"name;DROP")
     sub.mkdir()
     p1 = sub / "a'1;SELECT.parquet"
-    p2 = sub / 'b"2--evil.parquet'
+    p2 = sub / ("b'2--evil.parquet" if os.name == "nt" else 'b"2--evil.parquet')
 
     evil_col = 'amt"|`<script>alert(1)</script><img src=x onerror=alert(2)>'
     qcol = '"' + evil_col.replace('"', '""') + '"'
