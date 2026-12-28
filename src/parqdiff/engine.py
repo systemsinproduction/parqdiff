@@ -824,6 +824,10 @@ def _execute_compare_in_session(
                 entry["zero_delta_pp"] = round(c_prof["zero_pct"] - b_prof["zero_pct"], 4)
             else:
                 entry["zero_delta_pp"] = None
+            if "empty_pct" in b_prof and "empty_pct" in c_prof:
+                entry["empty_delta_pp"] = round(c_prof["empty_pct"] - b_prof["empty_pct"], 4)
+            else:
+                entry["empty_delta_pp"] = None
             b_ni = int(b_prof.get("nan_count") or 0) + int(b_prof.get("inf_count") or 0) + int(b_prof.get("nan_inf_rows") or 0)
             c_ni = int(c_prof.get("nan_count") or 0) + int(c_prof.get("inf_count") or 0) + int(c_prof.get("nan_inf_rows") or 0)
             entry["nan_inf_delta"] = c_ni - b_ni
@@ -844,6 +848,7 @@ def _execute_compare_in_session(
         else:
             entry["null_delta_pp"] = None
             entry["zero_delta_pp"] = None
+            entry["empty_delta_pp"] = None
             entry["nan_inf_delta"] = 0
             entry["unit_flip"] = None
 
@@ -1716,12 +1721,18 @@ def _evaluate_policy_gates(
     null_k_base = int(key_summary.get("baseline_null_key_rows") or 0)
     dup_cand = int(key_summary.get("candidate_duplicate_extra_rows") or 0)
     null_k_cand = int(key_summary.get("candidate_null_key_rows") or 0)
+    ambig_k = int(key_summary.get("ambiguous_duplicate_keys") or 0)
     if pol.keys and (dup_base > 0 or null_k_base > 0 or dup_cand > 0 or null_k_cand > 0):
         fan_b = key_summary.get("baseline_fanout_ratio")
         fan_c = key_summary.get("candidate_fanout_ratio")
+        excl_note = (
+            f"; {ambig_k:,} ambiguous duplicate key(s) excluded from 1:1 cell diff"
+            if ambig_k > 0
+            else ""
+        )
         msg = (
             f"Primary key integrity breached (baseline: {dup_base} dup / {null_k_base} NULL, fan-out {fan_b}x; "
-            f"candidate: {dup_cand} dup / {null_k_cand} NULL, fan-out {fan_c}x)"
+            f"candidate: {dup_cand} dup / {null_k_cand} NULL, fan-out {fan_c}x{excl_note})"
         )
         if pol.deny_duplicate_keys:
             violations.append({"code": "DUPLICATE_OR_NULL_KEYS", "message": msg})

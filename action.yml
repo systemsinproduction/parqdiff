@@ -72,6 +72,22 @@ inputs:
     description: 'Fail the workflow step (exit 1) when policy gates are breached'
     required: false
     default: 'true'
+  allow-type-change:
+    description: 'Allow compatible column type changes without failing the schema gate'
+    required: false
+    default: 'false'
+  allow-duplicate-keys:
+    description: 'Warn instead of failing when duplicate or NULL primary keys exist'
+    required: false
+    default: 'false'
+  allow-unit-flip:
+    description: 'Warn instead of failing on ~100x / ~1000x numeric scale flips'
+    required: false
+    default: 'false'
+  allow-nan-inf:
+    description: 'Warn instead of failing when candidate injects additional NaN/Inf values'
+    required: false
+    default: 'false'
   redact-samples:
     description: 'Hash sample cell values and keys for PII-safe CI logs and reports'
     required: false
@@ -146,6 +162,10 @@ runs:
         INPUT_MEMORY_LIMIT: ${{ inputs.memory-limit }}
         INPUT_THREADS: ${{ inputs.threads }}
         INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        INPUT_ALLOW_TYPE_CHANGE: ${{ inputs.allow-type-change }}
+        INPUT_ALLOW_DUPLICATE_KEYS: ${{ inputs.allow-duplicate-keys }}
+        INPUT_ALLOW_UNIT_FLIP: ${{ inputs.allow-unit-flip }}
+        INPUT_ALLOW_NAN_INF: ${{ inputs.allow-nan-inf }}
         INPUT_REDACT: ${{ inputs.redact-samples }}
         INPUT_HTML_OUT: ${{ inputs.html-out }}
         INPUT_JSON_OUT: ${{ inputs.json-out }}
@@ -160,14 +180,22 @@ runs:
                 sys.stderr.write(f"parqdiff action error: control/newline character forbidden in {env_name}\n")
                 sys.exit(2)
 
-        fail_raw = os.environ.get("INPUT_FAIL_ON_DRIFT", "true").strip().lower()
-        if fail_raw not in ("true", "false"):
-            sys.stderr.write(f"parqdiff action error: fail-on-drift must be 'true' or 'false', got {fail_raw!r}\n")
-            sys.exit(2)
-        redact_raw = os.environ.get("INPUT_REDACT", "false").strip().lower()
-        if redact_raw not in ("true", "false"):
-            sys.stderr.write(f"parqdiff action error: redact-samples must be 'true' or 'false', got {redact_raw!r}\n")
-            sys.exit(2)
+        bool_flags = (
+            ("INPUT_FAIL_ON_DRIFT", "fail-on-drift", "true", "--fail-on-drift"),
+            ("INPUT_ALLOW_TYPE_CHANGE", "allow-type-change", "false", "--allow-type-change"),
+            ("INPUT_ALLOW_DUPLICATE_KEYS", "allow-duplicate-keys", "false", "--allow-duplicate-keys"),
+            ("INPUT_ALLOW_UNIT_FLIP", "allow-unit-flip", "false", "--allow-unit-flip"),
+            ("INPUT_ALLOW_NAN_INF", "allow-nan-inf", "false", "--allow-nan-inf"),
+            ("INPUT_REDACT", "redact-samples", "false", "--redact-samples"),
+        )
+        enabled_bools = []
+        for env_k, inp_name, default_v, cli_flag in bool_flags:
+            raw_b = os.environ.get(env_k, default_v).strip().lower()
+            if raw_b not in ("true", "false"):
+                sys.stderr.write(f"parqdiff action error: {inp_name} must be 'true' or 'false', got {raw_b!r}\n")
+                sys.exit(2)
+            if raw_b == "true":
+                enabled_bools.append(cli_flag)
 
         json_p = Path(os.environ["INPUT_JSON_OUT"])
         html_p = Path(os.environ["INPUT_HTML_OUT"])
@@ -220,10 +248,7 @@ runs:
                 cmd += ["--memory-limit", os.environ["INPUT_MEMORY_LIMIT"]]
             if os.environ.get("INPUT_THREADS"):
                 cmd += ["--threads", os.environ["INPUT_THREADS"]]
-            if os.environ.get("INPUT_FAIL_ON_DRIFT", "true").strip().lower() == "true":
-                cmd.append("--fail-on-drift")
-            if os.environ.get("INPUT_REDACT", "false").strip().lower() == "true":
-                cmd.append("--redact-samples")
+            cmd += enabled_bools
 
             # Use `--` before positional dataset arguments to prevent leading-dash flag injection
             cmd += ["--", os.environ["INPUT_BASELINE"], os.environ["INPUT_CANDIDATE"]]

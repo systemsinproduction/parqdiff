@@ -273,3 +273,24 @@ def test_git_lfs_pointer_textconv_and_memory_limit_threads(tmp_path: Path) -> No
     _write_sql_parquet(big_b, "SELECT i AS id, CAST(i AS DOUBLE) AS v FROM generate_series(1, 210000) t(i) ORDER BY i DESC")
     rep_big = parqdiff.assert_no_drift(big_a, big_b)
     assert rep_big["verdict"] == "IDENTICAL"
+
+    # Empty-string "" spike surfaced in empty_delta_pp & terminal/HTML notes + partial fan-out exclusion note
+    e1 = tmp_path / "e1.parquet"
+    e2 = tmp_path / "e2.parquet"
+    _write_sql_parquet(
+        e1,
+        "SELECT i AS id, 'ok' AS note FROM generate_series(1, 20) t(i)",
+    )
+    _write_sql_parquet(
+        e2,
+        "SELECT i AS id, CASE WHEN i <= 10 THEN '' ELSE 'ok' END AS note FROM generate_series(1, 20) t(i) "
+        "UNION ALL SELECT 1 AS id, 'ok' AS note",
+    )
+    rep_e = parqdiff.compare(e1, e2, PolicyConfig(keys=("id",)))
+    cols_e = {c["name"]: c for c in rep_e["columns"]}
+    assert cols_e["note"]["empty_delta_pp"] > 40.0
+    from parqdiff.reports import render_terminal
+    term_e = render_terminal(rep_e)
+    assert 'empty ""' in term_e
+    assert "ambiguous" in term_e and "excluded from 1:1" in term_e
+    assert "empty" in render_html(rep_e)

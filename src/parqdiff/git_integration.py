@@ -68,7 +68,7 @@ def install_git_diff(
 
     for cfg_key, cfg_val in (
         ("diff.parqdiff.textconv", textconv_cmd),
-        ("diff.parqdiff.cachetextconv", "false"),
+        ("diff.parqdiff.cachetextconv", "true"),
         ("diff.parqdiff.binary", "true"),
     ):
         c_proc = subprocess.run(  # nosec B603

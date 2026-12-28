@@ -151,12 +151,17 @@ def render_terminal(report: dict[str, Any]) -> str:
 
     if k["keys"]:
         safe_keys = ", ".join(_clean_text(x) for x in k["keys"])
+        excl_s = (
+            f"  |  {k['ambiguous_duplicate_keys']:,} ambiguous dup key(s) excluded from 1:1 diff"
+            if (k.get("ambiguous_duplicate_keys") or 0) > 0
+            else ""
+        )
         lines.append(
             f"Keys ({safe_keys}): "
             f"{k['matched_1to1_keys']:,} matched 1:1  |  "
             f"+{k['added_keys']:,} added  |  -{k['removed_keys']:,} removed  |  "
             f"dup rows: {k['baseline_duplicate_extra_rows']:,} -> {k['candidate_duplicate_extra_rows']:,} "
-            f"(fan-out {k['candidate_fanout_ratio']:.4f}x)"
+            f"(fan-out {k['candidate_fanout_ratio']:.4f}x){excl_s}"
         )
     else:
         lines.append(
@@ -234,6 +239,9 @@ def render_terminal(report: dict[str, Any]) -> str:
             zd = _clamp_zero(col.get("zero_delta_pp"))
             if zd is not None and abs(zd) >= 5.0:
                 notes.append(f"zeros {'+' if zd > 0 else ''}{zd:.1f} pp")
+            ed = _clamp_zero(col.get("empty_delta_pp"))
+            if ed is not None and abs(ed) >= 5.0:
+                notes.append(f'empty "" {"+" if ed > 0 else ""}{ed:.1f} pp')
             lines.append(
                 f"  {cname:<24} {st:<13} {t_disp:<22} {mm_disp:<16} {nd_disp:<12} {'; '.join(notes)}"
             )
@@ -325,6 +333,9 @@ def render_markdown(report: dict[str, Any]) -> str:
             zd = _clamp_zero(col.get("zero_delta_pp"))
             if zd is not None and abs(zd) >= 5.0:
                 detail_parts.append(f"zeros {'+' if zd > 0 else ''}{zd:.1f} pp")
+            ed = _clamp_zero(col.get("empty_delta_pp"))
+            if ed is not None and abs(ed) >= 5.0:
+                detail_parts.append(f'empty `""` {"+" if ed > 0 else ""}{ed:.1f} pp')
             out.append(
                 f"| {_md_code(col['name'])} | {_md_code(col['status'])} | {t_str} | {mm} | {nd_s} | {'; '.join(detail_parts) or '—'} |"
             )
@@ -1122,6 +1133,9 @@ def render_html(report: dict[str, Any]) -> str:
       }}
       if (c.zero_delta_pp !== null && c.zero_delta_pp !== undefined && Math.abs(c.zero_delta_pp) >= 5.0) {{
         notes.push('zeros: ' + (c.zero_delta_pp > 0 ? '+' : '') + c.zero_delta_pp.toFixed(1) + ' pp');
+      }}
+      if (c.empty_delta_pp !== null && c.empty_delta_pp !== undefined && Math.abs(c.empty_delta_pp) >= 5.0) {{
+        notes.push('empty "": ' + (c.empty_delta_pp > 0 ? '+' : '') + c.empty_delta_pp.toFixed(1) + ' pp');
       }}
       tr.appendChild(el('td', 'mono', notes.join(' · ') || '—'));
       tbody.appendChild(tr);
