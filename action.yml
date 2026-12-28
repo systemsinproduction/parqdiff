@@ -1,5 +1,5 @@
 name: 'parqdiff — Parquet & Data Regression Gate'
-description: 'Zero-server semantic diff, root-cause slice attribution, and fail-closed CI regression gate for Parquet, CSV, JSONL, and DuckDB tables.'
+description: 'Zero-server semantic diff, root-cause slice attribution & fail-closed CI gate for Parquet, CSV, JSONL & DuckDB tables.'
 author: 'Systems in Production'
 branding:
   icon: 'layers'
