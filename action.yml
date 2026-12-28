@@ -1,0 +1,213 @@
+name: 'parqdiff — Parquet & Data Regression Gate'
+description: 'Zero-server semantic diff, root-cause slice attribution, and fail-closed CI regression gate for Parquet, CSV, JSONL, and DuckDB tables.'
+author: 'Systems in Production'
+branding:
+  icon: 'layers'
+  color: 'red'
+
+inputs:
+  baseline:
+    description: 'Baseline dataset path (.parquet, directory, glob, .csv, .tsv, .jsonl, or .duckdb::table)'
+    required: true
+  candidate:
+    description: 'Candidate dataset path (.parquet, directory, glob, .csv, .tsv, .jsonl, or .duckdb::table)'
+    required: true
+  keys:
+    description: 'Comma-separated primary key column(s), e.g. user_id,event_date'
+    required: false
+    default: ''
+  ignore-columns:
+    description: 'Comma-separated column(s) to ignore, e.g. updated_at,run_id'
+    required: false
+    default: ''
+  config:
+    description: 'Optional path to .parqdiff.toml'
+    required: false
+    default: ''
+  atol:
+    description: 'Numeric absolute tolerance (e.g. 1e-6)'
+    required: false
+    default: ''
+  rtol:
+    description: 'Numeric relative tolerance (e.g. 1e-5)'
+    required: false
+    default: ''
+  max-row-delta-pct:
+    description: 'Maximum allowed row-count change (%)'
+    required: false
+    default: ''
+  max-null-delta-pct:
+    description: 'Maximum allowed null-rate increase on any column (percentage points)'
+    required: false
+    default: ''
+  max-mismatched-pct:
+    description: 'Maximum allowed percentage of matched rows with value drift'
+    required: false
+    default: ''
+  fail-on-drift:
+    description: 'Fail the workflow step (exit 1) when policy gates are breached'
+    required: false
+    default: 'true'
+  redact-samples:
+    description: 'Hash sample cell values and keys for PII-safe CI logs and reports'
+    required: false
+    default: 'false'
+  html-out:
+    description: 'Output path for interactive zero-egress HTML diff report'
+    required: false
+    default: 'parqdiff-report.html'
+  json-out:
+    description: 'Output path for structured JSON diff report'
+    required: false
+    default: 'parqdiff-report.json'
+  receipt-out:
+    description: 'Output path for deterministic SHA-256 verification receipt'
+    required: false
+    default: 'parqdiff-receipt.json'
+  python-version:
+    description: 'Python version to set up'
+    required: false
+    default: '3.12'
+
+outputs:
+  verdict:
+    description: 'IDENTICAL, WITHIN_TOLERANCE, or DRIFT_DETECTED'
+    value: ${{ steps.run_diff.outputs.verdict }}
+  gate-passed:
+    description: 'true or false'
+    value: ${{ steps.run_diff.outputs.gate_passed }}
+  drifted-rows:
+    description: 'Number of drifted rows detected'
+    value: ${{ steps.run_diff.outputs.drifted_rows }}
+  receipt-sha256:
+    description: '64-char hex SHA-256 digest of the deterministic verification receipt'
+    value: ${{ steps.run_diff.outputs.receipt_sha256 }}
+  html-report:
+    description: 'Path to generated HTML diff report'
+    value: ${{ steps.run_diff.outputs.html_report }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install parqdiff
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install "$ACTION_PATH"
+
+    - name: Run parqdiff semantic regression gate
+      id: run_diff
+      shell: bash
+      env:
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CANDIDATE: ${{ inputs.candidate }}
+        INPUT_KEYS: ${{ inputs.keys }}
+        INPUT_IGNORE: ${{ inputs.ignore-columns }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_ATOL: ${{ inputs.atol }}
+        INPUT_RTOL: ${{ inputs.rtol }}
+        INPUT_MAX_ROW_DELTA: ${{ inputs.max-row-delta-pct }}
+        INPUT_MAX_NULL_DELTA: ${{ inputs.max-null-delta-pct }}
+        INPUT_MAX_MISMATCHED: ${{ inputs.max-mismatched-pct }}
+        INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        INPUT_REDACT: ${{ inputs.redact-samples }}
+        INPUT_HTML_OUT: ${{ inputs.html-out }}
+        INPUT_JSON_OUT: ${{ inputs.json-out }}
+        INPUT_RECEIPT_OUT: ${{ inputs.receipt-out }}
+      run: |
+        python - <<'PY'
+        import json, os, secrets, subprocess, sys, tempfile
+        from pathlib import Path
+
+        for env_name, val in os.environ.items():
+            if env_name.startswith("INPUT_") and any(ch in val for ch in ("\x00", "\r", "\n")):
+                sys.stderr.write(f"parqdiff action error: control/newline character forbidden in {env_name}\n")
+                sys.exit(2)
+
+        fail_raw = os.environ.get("INPUT_FAIL_ON_DRIFT", "true").strip().lower()
+        if fail_raw not in ("true", "false"):
+            sys.stderr.write(f"parqdiff action error: fail-on-drift must be 'true' or 'false', got {fail_raw!r}\n")
+            sys.exit(2)
+        redact_raw = os.environ.get("INPUT_REDACT", "false").strip().lower()
+        if redact_raw not in ("true", "false"):
+            sys.stderr.write(f"parqdiff action error: redact-samples must be 'true' or 'false', got {redact_raw!r}\n")
+            sys.exit(2)
+
+        json_p = Path(os.environ["INPUT_JSON_OUT"])
+        html_p = Path(os.environ["INPUT_HTML_OUT"])
+        rec_p = Path(os.environ["INPUT_RECEIPT_OUT"])
+
+        for p in (json_p, html_p, rec_p):
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+                if p.exists():
+                    sys.stderr.write(f"parqdiff action error: could not remove stale artifact {p}\n")
+                    sys.exit(2)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            md_p = Path(tmp_dir) / "step-summary.md"
+            cmd = [
+                sys.executable, "-m", "parqdiff.cli", "compare",
+                "--json-out", str(json_p),
+                "--md-out", str(md_p),
+                "--html-out", str(html_p),
+                "--receipt-out", str(rec_p),
+            ]
+            if os.environ.get("INPUT_CONFIG"):
+                cmd += ["--config", os.environ["INPUT_CONFIG"]]
+            if os.environ.get("INPUT_KEYS"):
+                cmd += ["--key", os.environ["INPUT_KEYS"]]
+            if os.environ.get("INPUT_IGNORE"):
+                cmd += ["--ignore-column", os.environ["INPUT_IGNORE"]]
+            if os.environ.get("INPUT_ATOL"):
+                cmd += ["--atol", os.environ["INPUT_ATOL"]]
+            if os.environ.get("INPUT_RTOL"):
+                cmd += ["--rtol", os.environ["INPUT_RTOL"]]
+            if os.environ.get("INPUT_MAX_ROW_DELTA"):
+                cmd += ["--max-row-delta-pct", os.environ["INPUT_MAX_ROW_DELTA"]]
+            if os.environ.get("INPUT_MAX_NULL_DELTA"):
+                cmd += ["--max-null-delta-pct", os.environ["INPUT_MAX_NULL_DELTA"]]
+            if os.environ.get("INPUT_MAX_MISMATCHED"):
+                cmd += ["--max-mismatched-pct", os.environ["INPUT_MAX_MISMATCHED"]]
+            if os.environ.get("INPUT_FAIL_ON_DRIFT", "true").strip().lower() == "true":
+                cmd.append("--fail-on-drift")
+            if os.environ.get("INPUT_REDACT", "false").strip().lower() == "true":
+                cmd.append("--redact-samples")
+
+            # Use `--` before positional dataset arguments to prevent leading-dash flag injection
+            cmd += ["--", os.environ["INPUT_BASELINE"], os.environ["INPUT_CANDIDATE"]]
+            proc = subprocess.run(cmd, check=False)
+
+            summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary_file and md_p.is_file():
+                with open(summary_file, "a", encoding="utf-8") as sf:
+                    sf.write(md_p.read_text(encoding="utf-8") + "\n")
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out and json_p.is_file():
+            data = json.loads(json_p.read_text(encoding="utf-8"))
+            drifted = int(data.get("summary", {}).get("drifted_rows", 0))
+            pairs = {
+                "verdict": str(data.get("verdict", "ERROR")),
+                "gate_passed": "true" if data.get("gate_passed") is True else "false",
+                "drifted_rows": str(drifted),
+                "receipt_sha256": str(data.get("receipt", {}).get("receipt_sha256", "")),
+                "html_report": str(html_p),
+            }
+            with open(gh_out, "a", encoding="utf-8") as outf:
+                for k, v in pairs.items():
+                    delim = f"EOF_{secrets.token_hex(16)}"
+                    outf.write(f"{k}<<{delim}\n{v}\n{delim}\n")
+
+        sys.exit(proc.returncode)
+        PY

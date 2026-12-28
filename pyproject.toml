@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parqdiff"
+version = "0.1.0"
+description = "Zero-server semantic diff, root-cause slice attribution, git diff driver, and CI regression gate for Parquet, CSV, JSONL, and DuckDB tables."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [
+  { name = "Systems in Production", email = "hello@systemsinproduction.dev" }
+]
+keywords = [
+  "parquet",
+  "data-diff",
+  "duckdb",
+  "data-quality",
+  "schema-drift",
+  "data-engineering",
+  "mlops",
+  "pytest",
+  "git-diff",
+  "ci-gate",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Framework :: Pytest",
+  "Framework :: Jupyter",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Database",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
+]
+dependencies = [
+  "duckdb>=1.1.3,<2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "bandit>=1.7.9",
+  "build>=1.2.0",
+  "twine>=5.1.0",
+]
+
+[project.urls]
+Homepage = "https://systemsinproduction.dev/work/parqdiff/"
+Documentation = "https://github.com/systemsinproduction/parqdiff#readme"
+"Live Demo" = "https://systemsinproduction.github.io/parqdiff/"
+Repository = "https://github.com/systemsinproduction/parqdiff"
+Issues = "https://github.com/systemsinproduction/parqdiff/issues"
+
+[project.scripts]
+parqdiff = "parqdiff.cli:main"
+
+[project.entry-points.pytest11]
+parqdiff = "parqdiff.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+parqdiff = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

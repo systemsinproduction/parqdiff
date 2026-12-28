@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+<title>parqdiff · prod_features.parquet vs candidate_features.parquet</title>
+<style>
+  :root {
+    --paper: #fffcf0;
+    --paper-2: #f2f0e5;
+    --line: #e6e4d9;
+    --line-2: #dad8ce;
+    --ink: #100f0f;
+    --ink-2: #403e3c;
+    --muted: #6f6e69;
+    --accent: #af3029;
+    --accent-wash: rgba(175, 48, 41, 0.08);
+    --accent-line: rgba(175, 48, 41, 0.38);
+    --pass: #66800b;
+    --pass-wash: rgba(102, 128, 11, 0.10);
+    --warn: #ad8301;
+    --warn-wash: rgba(173, 131, 1, 0.11);
+    --blue: #205ea6;
+    --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
+    --mono: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14.5px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 28px 24px 64px;
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--ink);
+    margin-bottom: 22px;
+  }
+  .brand {
+    font-family: var(--serif);
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .brand span {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+    margin-left: 10px;
+  }
+  .meta-pill {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink-2);
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    padding: 4px 10px;
+    border-radius: 4px;
+  }
+  .verdict-card {
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    border-left: 4px solid var(--ink);
+    border-radius: 0 6px 6px 0;
+    padding: 18px 22px;
+    margin-bottom: 22px;
+  }
+  .verdict-card.fail { border-left-color: var(--accent); background: #fbf4ef; }
+  .verdict-card.pass { border-left-color: var(--pass); }
+  .verdict-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .badge {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+  }
+  .badge.fail { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-line); }
+  .badge.pass { color: var(--pass); background: var(--pass-wash); border-color: rgba(102, 128, 11, 0.35); }
+  .badge.warn { color: var(--warn); background: var(--warn-wash); border-color: rgba(173, 131, 1, 0.35); }
+  .verdict-title {
+    font-family: var(--serif);
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.2;
+    margin: 4px 0 6px;
+  }
+  .verdict-sub {
+    color: var(--ink-2);
+    margin: 0;
+    font-size: 14px;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 26px;
+  }
+  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 520px) { .kpis { grid-template-columns: 1fr; } }
+  .kpi {
+    border-top: 2px solid var(--ink);
+    padding: 10px 0 6px;
+  }
+  .kpi .k-lbl {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .kpi .k-val {
+    font-family: var(--serif);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.1;
+    margin: 6px 0 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi .k-note {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 20px;
+    margin-bottom: 26px;
+  }
+  @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+    padding: 16px 18px;
+  }
+  .panel h2 {
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 10px;
+  }
+  .kicker {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 4px;
+  }
+  .viol-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .viol-list li {
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-left: 3px solid var(--accent);
+    padding: 8px 11px;
+    border-radius: 0 4px 4px 0;
+    font-size: 13.5px;
+  }
+  .viol-list li code {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .slice-row {
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  .slice-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    margin-bottom: 6px;
+  }
+  .bar-track {
+    height: 8px;
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    background: var(--accent);
+  }
+  .sim-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 10px;
+  }
+  @media (max-width: 680px) { .sim-grid { grid-template-columns: 1fr; } }
+  .sim-box {
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    padding: 10px 12px;
+  }
+  .sim-box label {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+  }
+  .sim-box input[type=range] {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+  .sim-result {
+    margin-top: 10px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--ink);
+    padding: 8px 10px;
+    background: var(--paper);
+    border: 1px dashed var(--line-2);
+    border-radius: 4px;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin: 26px 0 12px;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tab {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 6px 11px;
+    border-radius: 4px;
+    border: 1px solid var(--line-2);
+    background: var(--paper-2);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .tab.active {
+    background: var(--ink);
+    color: var(--paper);
+    border-color: var(--ink);
+  }
+  .search-in {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--line-2);
+    background: var(--paper);
+    color: var(--ink);
+    min-width: 256px;
+  }
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+    background: var(--paper);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    background: var(--paper-2);
+  }
+  tr:last-child td { border-bottom: 0; }
+  td.mono { font-family: var(--mono); font-size: 12.5px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 12.5px; }
+  .receipt-box {
+    margin-top: 26px;
+    padding: 14px 18px;
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">parqdiff <span id="ver-span"></span></div>
+    <div class="meta-pill" id="meta-pill"></div>
+  </header>
+
+  <section class="verdict-card" id="verdict-card">
+    <div class="verdict-head">
+      <span class="badge" id="verdict-badge"></span>
+      <span class="meta-pill" id="pair-pill"></span>
+    </div>
+    <h1 class="verdict-title" id="verdict-title"></h1>
+    <p class="verdict-sub" id="verdict-sub"></p>
+  </section>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <p class="kicker">Root-Cause Forensics &amp; Policy Checks</p>
+      <h2>Why &amp; Where Data Changed</h2>
+      <div id="slices-box"></div>
+      <ul class="viol-list" id="viol-list"></ul>
+    </div>
+    <div class="panel">
+      <p class="kicker">Interactive What-If Tolerance Explorer</p>
+      <h2>Preview Gate Sensitivity</h2>
+      <p style="margin:0 0 8px;font-size:13px;color:var(--ink-2);">
+        Adjust numeric and null-rate tolerances in-browser to see which drifted columns are minor noise versus real structural shifts.
+      </p>
+      <div class="sim-grid">
+        <div class="sim-box">
+          <label><span>Abs tol (atol)</span><strong id="lbl-atol"></strong></label>
+          <input type="range" id="rng-atol" min="0" max="6" step="1" value="1" />
+        </div>
+        <div class="sim-box">
+          <label><span>Max null Δ</span><strong id="lbl-null"></strong></label>
+          <input type="range" id="rng-null" min="0" max="50" step="0.5" value="0" />
+        </div>
+        <div class="sim-box">
+          <label><span>Max row mismatch</span><strong id="lbl-mm"></strong></label>
+          <input type="range" id="rng-mm" min="0" max="20" step="0.5" value="0" />
+        </div>
+      </div>
+      <div class="sim-result" id="sim-result"></div>
+    </div>
+  </section>
+
+  <div class="toolbar">
+    <div class="tabs" id="filter-tabs"></div>
+    <input type="search" class="search-in" id="col-search" placeholder="Filter column name or type…" aria-label="Filter columns" />
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Column</th>
+          <th>Status</th>
+          <th>Type (Base → Cand)</th>
+          <th class="num">Mismatched</th>
+          <th class="num">Null % (Base → Cand)</th>
+          <th>Distribution / Forensic Notes</th>
+        </tr>
+      </thead>
+      <tbody id="col-tbody"></tbody>
+    </table>
+  </div>
+
+  <section id="samples-sec" style="margin-top:26px;"></section>
+
+  <footer class="receipt-box" id="receipt-box"></footer>
+</div>
+
+<script id="parqdiff-data" type="application/json">{"tool_version":"0.1.0","elapsed_ms":18.4,"verdict":"DRIFT_DETECTED","gate_passed":false,"policy":{"keys":["user_id"],"ignore_columns":[],"atol":1e-06,"rtol":1e-05,"fail_on_drift":true,"max_row_delta_pct":null,"max_null_delta_pct":1.0,"max_mismatched_pct":0.0,"max_key_churn_pct":0.0,"deny_schema_remove":true,"deny_schema_add":false,"deny_type_change":true,"deny_duplicate_keys":true,"deny_unit_flip":true,"sample_limit":15,"redact_samples":false},"baseline":{"raw_spec":"prod_features.parquet","display_name":"prod_features.parquet","format":"parquet","file_count":1,"total_bytes":17293,"content_sha256":"e56a76a377b09b3e064899b28f4bec3728dd52da16afea96f1044972ee48908b","row_count":2400,"column_count":12,"footer":{"file_count":1,"row_groups":12,"compressions":"ZSTD"}},"candidate":{"raw_spec":"candidate_features.parquet","display_name":"candidate_features.parquet","format":"parquet","file_count":1,"total_bytes":17180,"content_sha256":"66bb0c224f8eb6415ee8e30e225493099096ef4741a65fcd057ef6b644345af8","row_count":2436,"column_count":11,"footer":{"file_count":1,"row_groups":11,"compressions":"ZSTD"}},"summary":{"mode":"keyed","row_delta":36,"row_delta_pct":1.5,"signed_row_delta_pct":1.5,"columns_identical":7,"columns_drifted":3,"columns_added":0,"columns_removed":1,"columns_type_changed":1,"columns_ignored":0,"columns_reordered":0,"drifted_rows":2364,"drifted_rows_pct":100.0,"exact_diff_rows":2364,"added_keys":0,"removed_keys":0,"duplicate_key_rows_candidate":36},"schema_diff":{"added":[],"removed":["legacy_risk_band"],"type_changed":[{"column":"event_ts","baseline_type":"TIMESTAMP WITH TIME ZONE","candidate_type":"TIMESTAMP","kind":"timezone_changed"}],"ignored":[],"reordered":[],"geoparquet":null},"key_integrity":{"keys":["user_id"],"baseline_distinct_keys":2400,"candidate_distinct_keys":2400,"baseline_null_key_rows":0,"candidate_null_key_rows":0,"baseline_duplicate_extra_rows":0,"candidate_duplicate_extra_rows":36,"baseline_duplicate_keys":0,"candidate_duplicate_keys":36,"baseline_fanout_ratio":1.0,"candidate_fanout_ratio":1.015,"shared_keys":2400,"matched_1to1_keys":2364,"ambiguous_duplicate_keys":36,"added_keys":0,"removed_keys":0,"key_churn_pct":0.0,"sample_duplicate_keys":["usr_00001","usr_00002","usr_00003","usr_00004","usr_00005"],"sample_added_keys":[],"sample_removed_keys":[]},"root_cause_slices":[{"column":"payment_gateway","value":"apac_v2","target_column":"discount_rate","target_drifted_rows":329,"drifted_rows_in_slice":315,"total_rows_in_slice":473,"slice_drift_rate_pct":66.6,"share_of_all_drift_pct":95.74,"population_share_pct":20.01,"lift":4.79}],"columns":[{"name":"user_id","status":"KEY","is_key":true,"base_type":"VARCHAR","cand_type":"VARCHAR","type_change_kind":null,"baseline_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":2400},"candidate_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":2400},"null_delta_pp":0.0,"unit_flip":null},{"name":"payment_gateway","status":"IDENTICAL","is_key":false,"base_type":"VARCHAR","cand_type":"VARCHAR","type_change_kind":null,"baseline_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":5,"top_values":[{"value":"apac_v2","count":480,"pct":20.0},{"value":"eu_adyen","count":480,"pct":20.0},{"value":"in_upi","count":480,"pct":20.0},{"value":"latam_pix","count":480,"pct":20.0},{"value":"us_stripe","count":480,"pct":20.0}],"categories":["apac_v2","eu_adyen","in_upi","latam_pix","us_stripe"]},"candidate_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":5,"top_values":[{"value":"us_stripe","count":488,"pct":20.033},{"value":"apac_v2","count":487,"pct":19.992},{"value":"eu_adyen","count":487,"pct":19.992},{"value":"in_upi","count":487,"pct":19.992},{"value":"latam_pix","count":487,"pct":19.992}],"categories":["apac_v2","eu_adyen","in_upi","latam_pix","us_stripe"]},"null_delta_pp":0.0,"unit_flip":null,"added_categories":[],"removed_categories":[],"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":0,"exact_mismatched_pct":0.0,"non_finite_mismatched_rows":0,"max_abs_delta":null,"max_rel_delta":null},{"name":"country_code","status":"IDENTICAL","is_key":false,"base_type":"VARCHAR","cand_type":"VARCHAR","type_change_kind":null,"baseline_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":4,"top_values":[{"value":"DE","count":600,"pct":25.0},{"value":"IN","count":600,"pct":25.0},{"value":"SG","count":600,"pct":25.0},{"value":"US","count":600,"pct":25.0}],"categories":["DE","IN","SG","US"]},"candidate_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":4,"top_values":[{"value":"DE","count":609,"pct":25.0},{"value":"IN","count":609,"pct":25.0},{"value":"SG","count":609,"pct":25.0},{"value":"US","count":609,"pct":25.0}],"categories":["DE","IN","SG","US"]},"null_delta_pp":0.0,"unit_flip":null,"added_categories":[],"removed_categories":[],"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":0,"exact_mismatched_pct":0.0,"non_finite_mismatched_rows":0,"max_abs_delta":null,"max_rel_delta":null},{"name":"merchant_tier","status":"DRIFTED","is_key":false,"base_type":"VARCHAR","cand_type":"VARCHAR","type_change_kind":null,"baseline_profile":{"type":"VARCHAR","family":"string","null_count":30,"null_pct":1.25,"distinct_count":3,"top_values":[{"value":"enterprise","count":790,"pct":32.917},{"value":"growth","count":790,"pct":32.917},{"value":"starter","count":790,"pct":32.917}],"categories":["enterprise","growth","starter"]},"candidate_profile":{"type":"VARCHAR","family":"string","null_count":832,"null_pct":34.1544,"distinct_count":2,"top_values":[{"value":"growth","count":802,"pct":32.923},{"value":"starter","count":802,"pct":32.923}],"categories":["growth","starter"]},"null_delta_pp":32.9044,"unit_flip":null,"added_categories":[],"removed_categories":["enterprise"],"mismatched_rows":778,"mismatched_pct":32.9103,"exact_mismatched_rows":778,"exact_mismatched_pct":32.9103,"non_finite_mismatched_rows":778,"max_abs_delta":null,"max_rel_delta":null},{"name":"account_age_days","status":"IDENTICAL","is_key":false,"base_type":"INTEGER","cand_type":"INTEGER","type_change_kind":null,"baseline_profile":{"type":"INTEGER","family":"integer","null_count":0,"null_pct":0.0,"distinct_count":1200,"nan_count":0,"inf_count":0,"finite_count":2400,"zero_count":0,"min":14.0,"p05":73.95,"p50":613.5,"p95":1153.05,"max":1213.0,"mean":613.5,"stddev":346.482232552},"candidate_profile":{"type":"INTEGER","family":"integer","null_count":0,"null_pct":0.0,"distinct_count":1200,"nan_count":0,"inf_count":0,"finite_count":2436,"zero_count":0,"min":14.0,"p05":70.75,"p50":604.5,"p95":1152.25,"max":1213.0,"mean":606.554187192,"stddev":348.670129313},"null_delta_pp":0.0,"unit_flip":null,"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":0,"exact_mismatched_pct":0.0,"non_finite_mismatched_rows":0,"max_abs_delta":0.0,"max_rel_delta":0.0},{"name":"txn_count_30d","status":"IDENTICAL","is_key":false,"base_type":"INTEGER","cand_type":"INTEGER","type_change_kind":null,"baseline_profile":{"type":"INTEGER","family":"integer","null_count":0,"null_pct":0.0,"distinct_count":95,"nan_count":0,"inf_count":0,"finite_count":2400,"zero_count":25,"min":0.0,"p05":4.0,"p50":47.0,"p95":90.0,"max":94.0,"mean":46.9645833333,"stddev":27.4229527337},"candidate_profile":{"type":"INTEGER","family":"integer","null_count":0,"null_pct":0.0,"distinct_count":95,"nan_count":0,"inf_count":0,"finite_count":2436,"zero_count":25,"min":0.0,"p05":4.0,"p50":47.0,"p95":90.0,"max":94.0,"mean":46.9778325123,"stddev":27.4171876349},"null_delta_pp":0.0,"unit_flip":null,"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":0,"exact_mismatched_pct":0.0,"non_finite_mismatched_rows":0,"max_abs_delta":0.0,"max_rel_delta":0.0},{"name":"is_verified","status":"IDENTICAL","is_key":false,"base_type":"BOOLEAN","cand_type":"BOOLEAN","type_change_kind":null,"baseline_profile":{"type":"BOOLEAN","family":"boolean","null_count":0,"null_pct":0.0,"distinct_count":2,"top_values":[{"value":"true","count":2058,"pct":85.75},{"value":"false","count":342,"pct":14.25}],"categories":["false","true"]},"candidate_profile":{"type":"BOOLEAN","family":"boolean","null_count":0,"null_pct":0.0,"distinct_count":2,"top_values":[{"value":"true","count":2089,"pct":85.755},{"value":"false","count":347,"pct":14.245}],"categories":["false","true"]},"null_delta_pp":0.0,"unit_flip":null,"added_categories":[],"removed_categories":[],"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":0,"exact_mismatched_pct":0.0,"non_finite_mismatched_rows":0,"max_abs_delta":null,"max_rel_delta":null},{"name":"discount_rate","status":"DRIFTED","is_key":false,"base_type":"DOUBLE","cand_type":"DOUBLE","type_change_kind":null,"baseline_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":25,"nan_count":0,"inf_count":0,"finite_count":2400,"zero_count":0,"min":0.015,"p05":0.017,"p50":0.039,"p95":0.061,"max":0.063,"mean":0.039,"stddev":0.0144252106672},"candidate_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":30,"nan_count":0,"inf_count":0,"finite_count":2436,"zero_count":0,"min":0.015,"p05":0.017,"p50":0.043,"p95":0.0775,"max":0.0875,"mean":0.0433507799672,"stddev":0.0171821442645},"null_delta_pp":0.0,"unit_flip":null,"mismatched_rows":329,"mismatched_pct":13.9171,"exact_mismatched_rows":329,"exact_mismatched_pct":13.9171,"non_finite_mismatched_rows":0,"max_abs_delta":0.0325,"max_rel_delta":2.16666666667},{"name":"p95_latency_sec","status":"DRIFTED","is_key":false,"base_type":"DOUBLE","cand_type":"DOUBLE","type_change_kind":null,"baseline_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":40,"nan_count":0,"inf_count":0,"finite_count":2400,"zero_count":0,"min":0.08,"p05":0.094625,"p50":0.22625,"p95":0.357875,"max":0.3725,"mean":0.22625,"stddev":0.0865935150498},"candidate_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":40,"nan_count":0,"inf_count":0,"finite_count":2436,"zero_count":0,"min":80.0,"p05":95.0,"p50":222.5,"p95":357.5,"max":372.5,"mean":226.139162562,"stddev":86.4762523903},"null_delta_pp":0.0,"unit_flip":{"factor":1000.0,"ratio_p50":983.4254,"ratio_mean":999.5101,"hint":"~1000x scale jump (e.g. seconds -\u003e milliseconds or kg -\u003e g)"},"mismatched_rows":2364,"mismatched_pct":100.0,"exact_mismatched_rows":2364,"exact_mismatched_pct":100.0,"non_finite_mismatched_rows":0,"max_abs_delta":372.1275,"max_rel_delta":999.0},{"name":"embedding_l2_norm","status":"IDENTICAL","is_key":false,"base_type":"DOUBLE","cand_type":"DOUBLE","type_change_kind":null,"baseline_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":97,"nan_count":0,"inf_count":0,"finite_count":2400,"zero_count":0,"min":0.5,"p05":0.520493824,"p50":0.745925888,"p95":0.9664906688,"max":0.991851776,"mean":0.74415829568,"stddev":0.142870947036},"candidate_profile":{"type":"DOUBLE","family":"float","null_count":0,"null_pct":0.0,"distinct_count":97,"nan_count":0,"inf_count":0,"finite_count":2436,"zero_count":0,"min":0.50000000001,"p05":0.52049382401,"p50":0.74080243201,"p95":0.96623449601,"max":0.99185177601,"mean":0.741950792838,"stddev":0.143098611579},"null_delta_pp":0.0,"unit_flip":null,"mismatched_rows":0,"mismatched_pct":0.0,"exact_mismatched_rows":2364,"exact_mismatched_pct":100.0,"non_finite_mismatched_rows":0,"max_abs_delta":1.00000008274e-11,"max_rel_delta":2.00000016548e-11},{"name":"event_ts","status":"TYPE_CHANGED","is_key":false,"base_type":"TIMESTAMP WITH TIME ZONE","cand_type":"TIMESTAMP","type_change_kind":"timezone_changed","baseline_profile":{"type":"TIMESTAMP WITH TIME ZONE","family":"temporal","null_count":0,"null_pct":0.0,"distinct_count":2400,"min_ts":"2026-12-01 00:01:00+00","max_ts":"2026-12-02 16:00:00+00"},"candidate_profile":{"type":"TIMESTAMP","family":"temporal","null_count":0,"null_pct":0.0,"distinct_count":2400,"min_ts":"2026-12-01 00:01:00","max_ts":"2026-12-02 16:00:00"},"null_delta_pp":0.0,"unit_flip":null},{"name":"legacy_risk_band","status":"REMOVED","is_key":false,"base_type":"VARCHAR","cand_type":null,"type_change_kind":null,"baseline_profile":{"type":"VARCHAR","family":"string","null_count":0,"null_pct":0.0,"distinct_count":2,"top_values":[{"value":"normal","count":2160,"pct":90.0},{"value":"elevated","count":240,"pct":10.0}],"categories":["elevated","normal"]},"candidate_profile":null,"null_delta_pp":null,"unit_flip":null}],"sample_mismatches":[{"key":"usr_00039","column":"merchant_tier","baseline":"enterprise","candidate":null},{"key":"usr_00042","column":"merchant_tier","baseline":"enterprise","candidate":null},{"key":"usr_00045","column":"merchant_tier","baseline":"enterprise","candidate":null},{"key":"usr_00048","column":"merchant_tier","baseline":"enterprise","candidate":null},{"key":"usr_00051","column":"merchant_tier","baseline":"enterprise","candidate":null},{"key":"usr_00040","column":"discount_rate","baseline":"0.045","candidate":"0.0775"},{"key":"usr_00050","column":"discount_rate","baseline":"0.015","candidate":"0.0475"},{"key":"usr_00055","column":"discount_rate","baseline":"0.025","candidate":"0.0575"},{"key":"usr_00065","column":"discount_rate","baseline":"0.045","candidate":"0.0775"},{"key":"usr_00070","column":"discount_rate","baseline":"0.055","candidate":"0.0875"},{"key":"usr_00037","column":"p95_latency_sec","baseline":"0.3575","candidate":"357.5"},{"key":"usr_00038","column":"p95_latency_sec","baseline":"0.365","candidate":"365.0"},{"key":"usr_00039","column":"p95_latency_sec","baseline":"0.3725","candidate":"372.5"},{"key":"usr_00040","column":"p95_latency_sec","baseline":"0.08","candidate":"80.0"},{"key":"usr_00041","column":"p95_latency_sec","baseline":"0.0875","candidate":"87.5"}],"violations":[{"code":"SCHEMA_COLUMN_REMOVED","message":"1 column(s) removed: legacy_risk_band"},{"code":"SCHEMA_TYPE_CHANGED","message":"1 column type change(s): event_ts (TIMESTAMP WITH TIME ZONE -\u003e TIMESTAMP)"},{"code":"DUPLICATE_OR_NULL_KEYS","message":"Primary key integrity breached (baseline: 0 dup / 0 NULL, fan-out 1.0x; candidate: 36 dup / 0 NULL, fan-out 1.015x)"},{"code":"NULL_RATE_SPIKE","message":"1 column(s) exceeded max_null_delta_pct=1.0 pp: merchant_tier (+32.90 pp)"},{"code":"UNIT_SCALE_FLIP","message":"Scale flip detected: p95_latency_sec (~1000x scale jump (e.g. seconds -\u003e milliseconds or kg -\u003e g))"},{"code":"VALUE_DRIFT_EXCEEDED","message":"2,364 row(s) (100.000%) drifted beyond atol=1e-06, rtol=1e-05 (exact for integers) across merchant_tier, discount_rate, p95_latency_sec"}],"warnings":[],"receipt":{"schema":"parqdiff-receipt-v1","tool_version":"0.1.0","baseline":{"display_name":"prod_features.parquet","format":"parquet","file_count":1,"total_bytes":17293,"content_sha256":"e56a76a377b09b3e064899b28f4bec3728dd52da16afea96f1044972ee48908b","row_count":2400,"column_count":12},"candidate":{"display_name":"candidate_features.parquet","format":"parquet","file_count":1,"total_bytes":17180,"content_sha256":"66bb0c224f8eb6415ee8e30e225493099096ef4741a65fcd057ef6b644345af8","row_count":2436,"column_count":11},"policy":{"keys":["user_id"],"ignore_columns":[],"atol":1e-06,"rtol":1e-05,"fail_on_drift":true,"max_row_delta_pct":null,"max_null_delta_pct":1.0,"max_mismatched_pct":0.0,"max_key_churn_pct":0.0,"deny_schema_remove":true,"deny_schema_add":false,"deny_type_change":true,"deny_duplicate_keys":true,"deny_unit_flip":true,"sample_limit":15,"redact_samples":false},"verdict":"DRIFT_DETECTED","gate_passed":false,"violation_codes":["SCHEMA_COLUMN_REMOVED","SCHEMA_TYPE_CHANGED","DUPLICATE_OR_NULL_KEYS","NULL_RATE_SPIKE","UNIT_SCALE_FLIP","VALUE_DRIFT_EXCEEDED"],"summary":{"mode":"keyed","columns_identical":7,"columns_drifted":3,"columns_added":0,"columns_removed":1,"columns_type_changed":1,"columns_ignored":0,"drifted_rows":2364,"drifted_rows_pct":100.0,"added_keys":0,"removed_keys":0,"duplicate_key_rows_candidate":36},"receipt_sha256":"dacf71277b268ce2a96db826513cf835b7f0ad453246166628a71cbf3d359f6d"}}</script>
+<script>
+(function() {
+  const R = JSON.parse(document.getElementById('parqdiff-data').textContent);
+  const ATOL_STEPS = [0, 1e-9, 1e-6, 1e-4, 1e-2, 0.1, 1.0];
+
+  const el = (tag, cls, txt) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt !== undefined) n.textContent = txt;
+    return n;
+  };
+  const fmtInt = (v) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('en-US');
+  const fmtNum = (v) => {
+    if (v === null || v === undefined) return '—';
+    const a = Math.abs(v);
+    if (a === 0) return '0';
+    if (a >= 1000) return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    if (a >= 1) return Number(v).toFixed(4).replace(/\.?0+$/, '');
+    if (a >= 1e-4) return Number(v).toFixed(6).replace(/\.?0+$/, '');
+    return Number(v).toExponential(2);
+  };
+
+  document.getElementById('ver-span').textContent = 'v' + R.tool_version + ' · zero-egress semantic diff';
+  document.getElementById('meta-pill').textContent = R.summary.mode.toUpperCase() + ' MODE · ' + R.elapsed_ms.toFixed(1) + ' ms';
+  document.getElementById('pair-pill').textContent = R.baseline.display_name + '  →  ' + R.candidate.display_name;
+
+  const vCard = document.getElementById('verdict-card');
+  const vBadge = document.getElementById('verdict-badge');
+  const vTitle = document.getElementById('verdict-title');
+  const vSub = document.getElementById('verdict-sub');
+  const hasViol = R.violations && R.violations.length > 0;
+  if (!hasViol) {
+    vCard.classList.add('pass');
+    vBadge.className = 'badge pass';
+    vBadge.textContent = R.verdict === 'IDENTICAL' ? 'BIT-EXACT / IDENTICAL' : 'PASSED (WITHIN TOLERANCE)';
+    vTitle.textContent = R.verdict === 'IDENTICAL'
+      ? 'Datasets match identically across schema, keys, and cell values.'
+      : 'All changes sit within configured numeric and policy tolerances.';
+  } else {
+    vCard.classList.add('fail');
+    vBadge.className = 'badge fail';
+    vBadge.textContent = R.policy.fail_on_drift ? 'GATE BLOCKED · DRIFT DETECTED' : 'AUDIT WARNING · DRIFT DETECTED';
+    vTitle.textContent = R.violations.length + ' data regression check(s) breached between baseline and candidate.';
+  }
+  vSub.textContent = 'Baseline SHA-256: ' + R.baseline.content_sha256.slice(0, 16) + '…  |  Candidate SHA-256: ' + R.candidate.content_sha256.slice(0, 16) + '…';
+
+  // KPIs
+  const kpis = document.getElementById('kpis');
+  const sign = R.summary.row_delta >= 0 ? '+' : '';
+  const kData = [
+    {
+      lbl: 'Row Count (Base → Cand)',
+      val: fmtInt(R.candidate.row_count),
+      note: 'from ' + fmtInt(R.baseline.row_count) + ' (' + sign + fmtInt(R.summary.row_delta) + ', ' + sign + R.summary.signed_row_delta_pct.toFixed(2) + '%)'
+    },
+    {
+      lbl: R.key_integrity.keys.length ? 'Key Integrity (' + R.key_integrity.keys.join(', ') + ')' : 'Multiset Row Churn',
+      val: R.key_integrity.keys.length ? R.key_integrity.candidate_fanout_ratio.toFixed(3) + '×' : fmtInt(R.summary.drifted_rows),
+      note: R.key_integrity.keys.length
+        ? fmtInt(R.key_integrity.matched_1to1_keys) + ' 1:1 · ' + fmtInt(R.key_integrity.candidate_duplicate_extra_rows) + ' dup rows · +' + fmtInt(R.key_integrity.added_keys) + '/-' + fmtInt(R.key_integrity.removed_keys)
+        : '+' + fmtInt(R.key_integrity.added_keys) + ' added / -' + fmtInt(R.key_integrity.removed_keys) + ' removed'
+    },
+    {
+      lbl: 'Columns Identical vs Drifted',
+      val: R.summary.columns_identical + ' / ' + (R.summary.columns_identical + R.summary.columns_drifted),
+      note: R.summary.columns_drifted + ' drifted · +' + R.summary.columns_added + ' added · -' + R.summary.columns_removed + ' removed · ' + R.summary.columns_type_changed + ' type'
+    },
+    {
+      lbl: 'Top Root-Cause Slice',
+      val: (R.root_cause_slices && R.root_cause_slices.length) ? R.root_cause_slices[0].share_of_all_drift_pct.toFixed(1) + '%' : 'None',
+      note: (R.root_cause_slices && R.root_cause_slices.length)
+        ? R.root_cause_slices[0].column + '=' + R.root_cause_slices[0].value + ' on ' + (R.root_cause_slices[0].target_column || 'rows') + ' (' + R.root_cause_slices[0].lift.toFixed(1) + '× lift)'
+        : (R.summary.drifted_rows > 0 ? 'Distributed across population' : '0 drifted rows')
+    }
+  ];
+  kData.forEach(kd => {
+    const d = el('div', 'kpi');
+    d.append(el('div', 'k-lbl', kd.lbl), el('div', 'k-val', kd.val), el('div', 'k-note', kd.note));
+    kpis.appendChild(d);
+  });
+
+  // Slices + Violations
+  const sBox = document.getElementById('slices-box');
+  if (R.root_cause_slices && R.root_cause_slices.length) {
+    R.root_cause_slices.forEach(sl => {
+      const card = el('div', 'slice-row');
+      const top = el('div', 'slice-top');
+      top.append(
+        el('strong', '', sl.column + ' = "' + sl.value + '"' + (sl.target_column ? '  →  ' + sl.target_column : '')),
+        el('span', '', sl.share_of_all_drift_pct.toFixed(1) + '% of drift (' + sl.lift.toFixed(2) + '× lift)')
+      );
+      const tr = el('div', 'bar-track');
+      const fl = el('div', 'bar-fill');
+      fl.style.width = Math.min(100, Math.max(2, sl.share_of_all_drift_pct)) + '%';
+      tr.appendChild(fl);
+      card.append(top, tr);
+      sBox.appendChild(card);
+    });
+  }
+  const vList = document.getElementById('viol-list');
+  if (hasViol) {
+    R.violations.forEach(v => {
+      const li = el('li');
+      const cd = el('code', '', v.code);
+      li.append(cd, document.createTextNode(' — ' + v.message));
+      vList.appendChild(li);
+    });
+  } else {
+    const li = el('li');
+    li.style.borderLeftColor = 'var(--pass)';
+    li.textContent = 'Zero policy violations triggered under current configuration.';
+    vList.appendChild(li);
+  }
+
+  // Tolerance Explorer (aligned with backend PolicyConfig semantics)
+  const rngAtol = document.getElementById('rng-atol');
+  const rngNull = document.getElementById('rng-null');
+  const rngMm = document.getElementById('rng-mm');
+  let initIdx = ATOL_STEPS.findIndex(x => x >= (R.policy.atol || 0));
+  rngAtol.value = String(initIdx >= 0 ? initIdx : 1);
+  rngNull.value = String(Math.min(50, R.policy.max_null_delta_pct === null ? 50 : R.policy.max_null_delta_pct));
+  rngMm.value = String(Math.min(20, R.policy.max_mismatched_pct === null ? 20 : R.policy.max_mismatched_pct));
+
+  function updateSimulator() {
+    const simAtol = ATOL_STEPS[Number(rngAtol.value)] || 0;
+    const simNull = Number(rngNull.value);
+    const simMm = Number(rngMm.value);
+    document.getElementById('lbl-atol').textContent = simAtol === 0 ? '0 (exact)' : simAtol.toExponential(0);
+    document.getElementById('lbl-null').textContent = '+' + simNull.toFixed(1) + ' pp';
+    document.getElementById('lbl-mm').textContent = simMm.toFixed(1) + '%';
+
+    const colBlockers = [];
+    const globalBlockers = [];
+    const K = R.key_integrity;
+    const P = R.policy;
+
+    if (R.schema_diff && R.schema_diff.geoparquet && R.schema_diff.geoparquet.crs_changed) {
+      globalBlockers.push('GeoParquet CRS drift');
+    }
+    if (K.keys.length && P.deny_duplicate_keys) {
+      const anyDupOrNull = (K.baseline_duplicate_extra_rows || 0) + (K.baseline_null_key_rows || 0)
+        + (K.candidate_duplicate_extra_rows || 0) + (K.candidate_null_key_rows || 0);
+      if (anyDupOrNull > 0) globalBlockers.push('duplicate/NULL primary keys');
+    }
+    if (P.max_row_delta_pct !== null && P.max_row_delta_pct !== undefined && R.summary.row_delta_pct > P.max_row_delta_pct) {
+      globalBlockers.push('row count Δ (' + R.summary.row_delta_pct.toFixed(2) + '%)');
+    }
+    if (P.max_key_churn_pct !== null && P.max_key_churn_pct !== undefined && (K.added_keys > 0 || K.removed_keys > 0) && K.key_churn_pct > P.max_key_churn_pct) {
+      globalBlockers.push('key churn (' + K.key_churn_pct.toFixed(2) + '%)');
+    }
+    if (!K.keys.length && (R.summary.drifted_rows_pct || 0) > simMm) {
+      globalBlockers.push('keyless multiset drift (' + R.summary.drifted_rows_pct.toFixed(2) + '%)');
+    }
+
+    R.columns.forEach(c => {
+      if (c.status === 'IGNORED' || c.is_key) return;
+      const reasons = [];
+      if (c.status === 'REMOVED' && P.deny_schema_remove) reasons.push('removed');
+      if (c.status === 'ADDED' && P.deny_schema_add) reasons.push('added');
+      if ((c.status === 'TYPE_CHANGED' || c.type_change_kind) && P.deny_type_change) reasons.push('type');
+      if (c.unit_flip && P.deny_unit_flip) reasons.push('unit flip');
+      if (c.null_delta_pp !== null && c.null_delta_pp !== undefined && c.null_delta_pp > simNull) reasons.push('null Δ');
+
+      if (K.keys.length) {
+        const bf = c.baseline_profile && c.baseline_profile.family;
+        const cf = c.candidate_profile && c.candidate_profile.family;
+        const isExactInt = (bf === 'integer' && cf === 'integer');
+        const isNumeric = ['integer', 'decimal', 'float'].includes(bf) && ['integer', 'decimal', 'float'].includes(cf);
+        const matched = K.matched_1to1_keys || 1;
+        // Estimate effective mismatch pct at simAtol conservatively
+        let effPct = c.mismatched_pct || 0;
+        if (simAtol < (P.atol || 0) && c.exact_mismatched_pct !== null && c.exact_mismatched_pct !== undefined) {
+          effPct = c.exact_mismatched_pct;
+        } else if (isNumeric && !isExactInt && simAtol >= (P.atol || 0)) {
+          const nfPct = ((c.non_finite_mismatched_rows || 0) * 100.0) / matched;
+          if (c.max_abs_delta !== null && c.max_abs_delta !== undefined && c.max_abs_delta <= simAtol) {
+            effPct = nfPct;
+          }
+        }
+        if (effPct > simMm) reasons.push('value drift');
+      }
+      if (reasons.length) colBlockers.push(c.name + ' (' + reasons[0] + ')');
+    });
+
+    const simBox = document.getElementById('sim-result');
+    if (colBlockers.length === 0 && globalBlockers.length === 0) {
+      simBox.textContent = 'Simulated Verdict: PASS — all columns and dataset checks clear these tolerances.';
+      simBox.style.borderColor = 'var(--pass)';
+    } else {
+      const parts = [];
+      if (colBlockers.length) parts.push(colBlockers.length + ' column(s): ' + colBlockers.slice(0, 5).join(', '));
+      if (globalBlockers.length) parts.push(globalBlockers.join(', '));
+      simBox.textContent = 'Simulated Verdict: BLOCK — ' + parts.join(' · ');
+      simBox.style.borderColor = 'var(--accent-line)';
+    }
+  }
+  [rngAtol, rngNull, rngMm].forEach(inp => inp.addEventListener('input', updateSimulator));
+  updateSimulator();
+
+  // Filterable Column Matrix
+  let curFilter = 'all';
+  const filters = [
+    ['all', 'All (' + R.columns.length + ')'],
+    ['drifted', 'Drifted (' + R.columns.filter(c => c.status === 'DRIFTED').length + ')'],
+    ['schema', 'Schema / Type (' + R.columns.filter(c => ['ADDED','REMOVED','TYPE_CHANGED'].includes(c.status) || c.type_change_kind).length + ')'],
+    ['nulls', 'Null Δ (' + R.columns.filter(c => Math.abs(c.null_delta_pp || 0) > 0).length + ')'],
+    ['unit', 'Unit Flips (' + R.columns.filter(c => !!c.unit_flip).length + ')'],
+    ['identical', 'Identical (' + R.columns.filter(c => ['IDENTICAL','KEY'].includes(c.status)).length + ')'],
+  ];
+  const tabsBox = document.getElementById('filter-tabs');
+  const searchIn = document.getElementById('col-search');
+
+  function renderTable() {
+    const q = (searchIn.value || '').trim().toLowerCase();
+    const tbody = document.getElementById('col-tbody');
+    tbody.replaceChildren();
+    const rows = R.columns.filter(c => {
+      if (q && !(c.name.toLowerCase().includes(q) || String(c.base_type || '').toLowerCase().includes(q) || String(c.cand_type || '').toLowerCase().includes(q))) return false;
+      if (curFilter === 'drifted') return c.status === 'DRIFTED';
+      if (curFilter === 'schema') return ['ADDED','REMOVED','TYPE_CHANGED'].includes(c.status) || !!c.type_change_kind;
+      if (curFilter === 'nulls') return Math.abs(c.null_delta_pp || 0) > 0;
+      if (curFilter === 'unit') return !!c.unit_flip;
+      if (curFilter === 'identical') return ['IDENTICAL','KEY'].includes(c.status);
+      return true;
+    });
+    if (!rows.length) {
+      const tr = el('tr');
+      const td = el('td', '', 'No columns match this filter.');
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    rows.forEach(c => {
+      const tr = el('tr');
+      tr.appendChild(el('td', 'mono', c.name + (c.is_key ? ' [KEY]' : '')));
+
+      const tdSt = el('td');
+      const bCls = ['IDENTICAL','KEY'].includes(c.status) ? 'badge pass' : (c.status === 'IGNORED' ? 'badge warn' : 'badge fail');
+      tdSt.appendChild(el('span', bCls, c.status));
+      tr.appendChild(tdSt);
+
+      const bt = c.base_type || '—', ct = c.cand_type || '—';
+      tr.appendChild(el('td', 'mono', bt === ct ? bt : (bt + ' → ' + ct)));
+
+      const mmTxt = (c.mismatched_rows !== null && c.mismatched_rows !== undefined)
+        ? fmtInt(c.mismatched_rows) + ' (' + c.mismatched_pct.toFixed(2) + '%)'
+        : '—';
+      tr.appendChild(el('td', 'num', mmTxt));
+
+      const bp = c.baseline_profile, cp = c.candidate_profile;
+      let nullTxt = '—';
+      if (bp && cp) {
+        let ndVal = c.null_delta_pp || 0;
+        if (Math.abs(ndVal) < 0.005) ndVal = 0;
+        const sgn = ndVal > 0 ? '+' : '';
+        nullTxt = bp.null_pct.toFixed(2) + '% → ' + cp.null_pct.toFixed(2) + '% (' + sgn + ndVal.toFixed(2) + ' pp)';
+      } else if (bp) nullTxt = bp.null_pct.toFixed(2) + '% → —';
+      else if (cp) nullTxt = '— → ' + cp.null_pct.toFixed(2) + '%';
+      tr.appendChild(el('td', 'num', nullTxt));
+
+      const notes = [];
+      if (c.unit_flip) notes.push('UNIT FLIP: ' + c.unit_flip.hint);
+      if (c.max_abs_delta !== null && c.max_abs_delta !== undefined && (c.mismatched_rows || 0) > 0) {
+        notes.push('max |Δ|=' + fmtNum(c.max_abs_delta));
+      }
+      if (bp && cp && bp.p50 !== undefined && cp.p50 !== undefined) {
+        notes.push('p50: ' + fmtNum(bp.p50) + ' → ' + fmtNum(cp.p50) + ' · p95: ' + fmtNum(bp.p95) + ' → ' + fmtNum(cp.p95));
+      } else if (c.added_categories && c.added_categories.length) {
+        notes.push('added categories: ' + c.added_categories.join(', '));
+      } else if (c.removed_categories && c.removed_categories.length) {
+        notes.push('dropped categories: ' + c.removed_categories.join(', '));
+      }
+      tr.appendChild(el('td', 'mono', notes.join(' · ') || '—'));
+      tbody.appendChild(tr);
+    });
+  }
+
+  filters.forEach(([id, label]) => {
+    const btn = el('button', 'tab' + (id === curFilter ? ' active' : ''), label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      curFilter = id;
+      [...tabsBox.children].forEach(ch => ch.classList.remove('active'));
+      btn.classList.add('active');
+      renderTable();
+    });
+    tabsBox.appendChild(btn);
+  });
+  searchIn.addEventListener('input', renderTable);
+  renderTable();
+
+  // Sample Mismatches
+  const sSec = document.getElementById('samples-sec');
+  if (R.sample_mismatches && R.sample_mismatches.length) {
+    const h = el('h2', '', 'Sample Cell-Level Mismatches (' + R.sample_mismatches.length + ')');
+    h.style.fontFamily = 'var(--serif)';
+    h.style.fontSize = '20px';
+    h.style.margin = '0 0 10px';
+    const tw = el('div', 'table-wrap');
+    const tbl = el('table');
+    const thead = el('thead');
+    const trh = el('tr');
+    ['Primary Key', 'Column', 'Baseline Value', 'Candidate Value'].forEach(t => trh.appendChild(el('th', '', t)));
+    thead.appendChild(trh);
+    const tb = el('tbody');
+    R.sample_mismatches.forEach(sm => {
+      const tr = el('tr');
+      tr.append(
+        el('td', 'mono', sm.key === null ? 'NULL' : sm.key),
+        el('td', 'mono', sm.column),
+        el('td', 'mono', sm.baseline === null ? 'NULL' : sm.baseline),
+        el('td', 'mono', sm.candidate === null ? 'NULL' : sm.candidate)
+      );
+      tb.appendChild(tr);
+    });
+    tbl.append(thead, tb);
+    tw.appendChild(tbl);
+    sSec.append(h, tw);
+  }
+
+  document.getElementById('receipt-box').textContent =
+    'Deterministic Verification Receipt (' + R.receipt.schema + ') · receipt_sha256=' + R.receipt.receipt_sha256 +
+    ' · Verify offline: parqdiff verify-receipt <receipt.json>';
+})();
+</script>
+</body>
+</html>
